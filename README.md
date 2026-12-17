@@ -1,0 +1,32 @@
+# werkright-model
+
+Training and evaluation code for the models behind [werkright](https://werkright.com): the pay estimate for job ads that state no pay, and later the contract type for ads that do not say whether a job is permanent, fixed term, freelance or something else.
+
+This repository holds code only. The exported job ads, the trained weights, the calibration tables and the anchors built from our data are private. Exports live in `data/`, models in `artifacts/`, both are ignored by git. Released models are pushed to a private Hugging Face repository and loaded from there by the API.
+
+## How it works
+
+The design and the reasons behind it are in [docs/design.md](docs/design.md). In short, a pretrained multilingual text encoder is fine-tuned on our ads with stated pay, a model with nested groups (continent, country, region, occupation, company) sits on top of official wage levels, ranges are calibrated per country, and every release has to beat the previous one per country before it ships.
+
+Every experiment is written up in [experiments/](experiments/) with its question, setup, numbers and conclusion.
+
+## Running it
+
+```bash
+uv sync
+DATABASE_URL=postgres://... uv run python -m werkright_model.export     # ads with stated pay into data/
+uv run python -m werkright_model.baselines                              # medians, TF-IDF, frozen encoder + LightGBM
+uv run python -m werkright_model.finetune --base TechWolf/JobBERT-v3 --text
+```
+
+All scripts hold out whole companies for testing and report the median percent error, the share of ads within 15 percent of the stated pay and the mean absolute error, overall and per country.
+
+Older NVIDIA cards (Pascal, for example a GTX 1080) need the PyTorch build for CUDA 12.6, the default wheel no longer ships kernels for them:
+
+```bash
+uv pip install "torch==2.14.1+cu126" --index-url https://download.pytorch.org/whl/cu126 --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match
+```
+
+## License
+
+AGPL-3.0-only. The code is open, the models trained with it are not part of this repository.

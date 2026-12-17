@@ -1,0 +1,11 @@
+# Exports from the database and trained weights are private, they never go into this public repo.
+data/
+artifacts/
+*.csv
+*.parquet
+*.npy
+*.pt
+*.onnx
+*.safetensors
+.venv/
+__pycache__/
