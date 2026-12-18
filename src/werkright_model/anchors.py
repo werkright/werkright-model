@@ -12,10 +12,14 @@ have few ads. Source: Eurostat, CC BY 4.0. Switzerland is not in the regional ta
 Per occupation the levels are the mean gross annual earnings of each ISCO major group per country from the Structure
 of Earnings Survey 2022 (earn_ses22_28, enterprises with 10 or more employees, both sexes, all ages, EUR), so the
 model knows that a manager in France earns less than one in Germany while a nurse does too, by a different factor.
+
+`fx` holds the ECB euro reference rates (EUR for one unit) of the currencies the model takes outside the euro area,
+fixed per release: training turns stated CHF and GBP pay into euros with them, the API turns the estimate back.
 """
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 import requests
@@ -80,6 +84,16 @@ def occupations() -> dict[str, dict[str, float]]:
     return dict(sorted(out.items()))
 
 
+FX_CURRENCIES = ["CHF", "GBP"]
+
+
+def fx() -> dict[str, float]:
+    """EUR for one unit of each currency in FX_CURRENCIES, from the ECB's daily reference rates."""
+    xml = requests.get("https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml", timeout=60).text
+    rates = dict(re.findall(r"currency='([A-Z]{3})' rate='([0-9.]+)'", xml))
+    return {c: round(1 / float(rates[c]), 6) for c in FX_CURRENCIES}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("data"))
@@ -94,6 +108,7 @@ def main() -> None:
                 "source": "Eurostat nama_10r_2coe, nama_10r_2emhrw, nama_10_a10, earn_ses22_28 (CC BY 4.0)",
                 "levels": rates,
                 "occupations": jobs,
+                "fx": fx(),
             },
             indent=1,
         )

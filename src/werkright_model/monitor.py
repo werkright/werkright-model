@@ -19,8 +19,8 @@ QUERY = """
 select coalesce(countries[1], '') as country, first_seen, pay_yearly,
        (pay_estimate->>'low')::float8 as low, (pay_estimate->>'mid')::float8 as mid, (pay_estimate->>'high')::float8 as high
 from job_raw
-where closed_at is null and pay_currency = 'EUR' and pay_yearly is not null
-  and pay_estimate is not null and pay_estimate->>'model' = %s
+where closed_at is null and pay_yearly is not null
+  and pay_estimate is not null and pay_estimate->>'model' = %s and pay_currency = pay_estimate->>'currency'
 """
 MIN_ADS = 30
 
@@ -41,7 +41,7 @@ def main() -> None:
         cur.execute(QUERY, (args.model,))
         df = pd.DataFrame(cur.fetchall(), columns=[d.name for d in cur.description])
     if df.empty:
-        raise SystemExit(f"no stored estimates of release {args.model} on jobs with stated EUR pay")
+        raise SystemExit(f"no stored estimates of release {args.model} on jobs with stated pay in the same currency")
     unseen = df.first_seen >= since
     for name, part in [(f"first seen since {since:%Y-%m-%d %H:%M}", df[unseen]), ("seen before, mostly trained on", df[~unseen])]:
         print(f"{name}\n  all          {summary(part)}" if len(part) else f"{name}\n  none yet")

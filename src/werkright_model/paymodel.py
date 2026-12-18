@@ -2,7 +2,7 @@
 
 uv run --no-sync python -m werkright_model.paymodel [--model lightgbm|gpboost]
 
-Target is log yearly pay in EUR. Features are the title embedding (frozen job title encoder, PCA), the occupation
+Target is log yearly pay in EUR, stated CHF and GBP pay converted at the release's fixed ECB rate (anchors.json fx). Features are the title embedding (frozen job title encoder, PCA), the occupation
 code at one to three digits, country and NUTS regions, contract kind, seniority, working time, workplace, source
 and asked years of experience. GPBoost keeps country, NUTS 2, ISCO 3 and company as grouped random effects instead
 of plain categories, so small groups borrow from the whole and an unseen one falls back to zero.
@@ -42,7 +42,10 @@ def load(data: Path) -> pd.DataFrame:
     occ = pd.read_parquet(data / "occupations.parquet", columns=["id", "isco", "similarity"])
     df = jobs.merge(occ, on="id", how="left")
     freelance = df.freelance.astype(str).str.lower().isin(["t", "true"])
-    df = df[(df.pay_currency == "EUR") & df.pay_yearly.between(YEARLY_MIN, YEARLY_MAX) & ~freelance]
+    # Pay outside the euro area counts in euros at the release's fixed reference rate, the API converts back.
+    rates = {"EUR": 1.0, **json.loads((data / "anchors.json").read_text()).get("fx", {})}
+    df["pay_yearly"] = df.pay_yearly * df.pay_currency.map(rates)
+    df = df[df.pay_currency.isin(rates) & df.pay_yearly.between(YEARLY_MIN, YEARLY_MAX) & ~freelance]
     df = df[df.contract.isin(EMPLOYEE) | df.contract.isna()].copy()
     df = df.drop_duplicates(["title", "company", "pay_yearly"])
     df["y"] = np.log(df.pay_yearly)

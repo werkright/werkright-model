@@ -126,8 +126,8 @@ def main() -> None:
         "dims": DIMS,
         "numerics": NUMERICS,
         "categories": CATEGORIES,
-        "anchors": {"levels": anchors["levels"], "occupations": anchors["occupations"]},
-        "target": "log yearly gross pay, EUR, employees",
+        "anchors": {"levels": anchors["levels"], "occupations": anchors["occupations"], "fx": anchors.get("fx", {})},
+        "target": "log yearly gross pay, EUR (CHF and GBP at anchors fx), employees",
         "ads": len(df),
         # The API's daily quality check counts jobs first seen after this as unseen by the release.
         "data_until": pd.to_datetime(df.first_seen, utc=True, format="mixed").max().isoformat(),
