@@ -10,6 +10,7 @@ occupation codes and title vectors the model learns from are the ones production
   levels.json                  the value list of every categorical feature, a value's index is its code
   calibration.json             half width of the 80 percent range in log pay per country, `*` for the rest
   vectors.json                 inputs with the expected log pay, the Rust implementation must reproduce them
+  freelance.json               the day rate model for freelance projects: booster, levels, ranges, test cases
   meta.json                    version, features, wage anchors (data/anchors.json), data size, evaluation numbers
 """
 
@@ -25,6 +26,10 @@ from sklearn.decomposition import PCA
 from sklearn.model_selection import GroupShuffleSplit
 
 from werkright_model.data import SEED
+from werkright_model.freelance import CATEGORIES as FREELANCE_CATEGORIES
+from werkright_model.freelance import PARAMS as FREELANCE_PARAMS
+from werkright_model.freelance import ROUNDS as FREELANCE_ROUNDS
+from werkright_model.freelance import load as load_freelance
 from werkright_model.occupation import label_language
 from werkright_model.paymodel import CATEGORIES, DIMS, anchor_features, calibrate, load, onnx_encode, report
 
@@ -39,13 +44,13 @@ GATE_MIN_ADS = 30
 NUMERICS = ["experience_years", "similarity", "wage_region", "wage_country", "wage_occupation"]
 
 
-def features(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]], anchors: dict) -> pd.DataFrame:
+def features(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]], anchors: dict, categories: list[str] = CATEGORIES) -> pd.DataFrame:
     """The feature frame in the exact column order the API builds: title numbers, then NUMERICS, then codes."""
     x = pd.DataFrame(reduced, index=part.index, columns=[f"e{i}" for i in range(DIMS)])
     x["experience_years"] = part.experience_years.astype(float)
     x["similarity"] = part.similarity.astype(float)
     x = x.join(anchor_features(part, anchors))
-    for c in CATEGORIES:
+    for c in categories:
         x[c] = pd.Categorical(part[c], categories=levels[c])
     return x
 
@@ -69,22 +74,26 @@ def main() -> None:
     (args.out / "labels.json").write_text(json.dumps({"uri": esco.uri.tolist(), "isco": esco.isco.tolist(), "lang": esco.lang.tolist()}))
     print(len(esco), "ESCO labels encoded")
 
-    df = load(args.data).drop(columns=["isco", "similarity"])
-    titles = df.clean.drop_duplicates()
-    vectors = onnx_encode(onnx, titles.tolist())
-    row = df.clean.map(dict(zip(titles, range(len(titles))))).to_numpy(dtype=int)
-    emb = vectors[row]
-    # Each job against the labels of its market's language only (werkright_model.occupation, label_language).
-    best = np.zeros(len(df), dtype=int)
-    df["similarity"] = 0.0
-    for lang, rows in df.groupby(df.country.map(label_language)).indices.items():
-        block = np.flatnonzero(esco.lang.to_numpy() == lang)
-        sims = emb[rows].astype(np.float16) @ labels[block].T
-        pick = sims.argmax(1)
-        best[rows] = block[pick]
-        df.loc[df.index[rows], "similarity"] = sims[np.arange(len(rows)), pick].astype(float)
-    isco = esco.isco.to_numpy()[best]
-    df["isco1"], df["isco2"], df["isco3"] = [pd.Series(isco, index=df.index).str[:n] for n in (1, 2, 3)]
+    def code(df: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray]:
+        """Title vectors through the production encoder and the occupation as the API codes it: each job against the
+        labels of its market's language only (werkright_model.occupation, label_language)."""
+        df = df.drop(columns=["isco", "similarity"]).reset_index(drop=True)
+        titles = df.clean.drop_duplicates()
+        vectors = onnx_encode(onnx, titles.tolist())
+        emb = vectors[df.clean.map(dict(zip(titles, range(len(titles))))).to_numpy(dtype=int)]
+        best = np.zeros(len(df), dtype=int)
+        df["similarity"] = 0.0
+        for lang, rows in df.groupby(df.country.map(label_language)).indices.items():
+            block = np.flatnonzero(esco.lang.to_numpy() == lang)
+            sims = emb[rows].astype(np.float16) @ labels[block].T
+            pick = sims.argmax(1)
+            best[rows] = block[pick]
+            df.loc[df.index[rows], "similarity"] = sims[np.arange(len(rows)), pick].astype(float)
+        isco = esco.isco.to_numpy()[best]
+        df["isco1"], df["isco2"], df["isco3"] = [pd.Series(isco, index=df.index).str[:n] for n in (1, 2, 3)]
+        return df, emb
+
+    df, emb = code(load(args.data))
 
     # Evaluation on held out companies, then the release model on everything but the calibration slice.
     split = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=SEED)
@@ -120,6 +129,46 @@ def main() -> None:
         for i, t, p in zip(sample.index, sample.clean, booster.predict(sample_x))
     ]
     (args.out / "vectors.json").write_text(json.dumps({"columns": list(sample_x.columns), "cases": cases}))
+    # The day rate model for freelance projects, on the same title vectors and PCA, in freelance.json.
+    fdf, femb = code(load_freelance(args.data))
+    fcats = FREELANCE_CATEGORIES
+    flevels = {c: sorted(fdf[c].unique()) for c in fcats}
+    freduce = lambda part: pca.transform(femb[part.index])
+    ftr, fte = next(GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=SEED).split(fdf, groups=fdf.company_key))
+    ffi, fca = next(GroupShuffleSplit(n_splits=1, test_size=0.15, random_state=SEED).split(fdf.iloc[ftr], groups=fdf.company_key.iloc[ftr]))
+    ffit, fcal, ftest = fdf.iloc[ftr].iloc[ffi], fdf.iloc[ftr].iloc[fca], fdf.iloc[fte]
+    frame = lambda part: features(part, freduce(part), flevels, anchors, fcats)
+    fbooster = lgb.train(FREELANCE_PARAMS, lgb.Dataset(frame(ffit), ffit.y), FREELANCE_ROUNDS)
+    fwidths = calibrate(fcal, fbooster.predict(frame(fcal)))
+    fpred = fbooster.predict(frame(ftest))
+    ferr = np.abs(np.exp(fpred) - ftest.day_rate.to_numpy()) / ftest.day_rate.to_numpy()
+    finside = np.abs(ftest.y.to_numpy() - fpred) <= ftest.country.map(lambda c: fwidths.get(c, fwidths["*"])).to_numpy()
+    print(f"freelance held out companies n {len(ftest)}  median error {np.median(ferr) * 100:.1f}%  band covers {finside.mean() * 100:.1f}%")
+    frelease = pd.concat([ffit, ftest])
+    fbooster = lgb.train(FREELANCE_PARAMS, lgb.Dataset(frame(frelease), frelease.y), FREELANCE_ROUNDS)
+    fwidths = calibrate(fcal, fbooster.predict(frame(fcal)))
+    fsample = fcal.sample(min(50, len(fcal)), random_state=SEED)
+    fsample_x = frame(fsample)
+    fcases = [
+        {"features": [None if pd.isna(v) else float(v) for v in fsample_x.loc[i].drop(fcats).tolist()], "codes": [int(fsample_x[c].cat.codes.loc[i]) for c in fcats], "log_pay": float(p)}
+        for i, p in zip(fsample.index, fbooster.predict(fsample_x))
+    ]
+    freelance = {
+        "target": "log day rate, EUR (GBP and CHF at anchors fx), freelance projects stated per hour or day",
+        "categories": fcats,
+        "levels": flevels,
+        "calibration": fwidths,
+        "model": fbooster.dump_model(),
+        "cases": fcases,
+        "projects": len(fdf),
+        "held_out_companies": {
+            "median_error": float(np.median(ferr)),
+            "band_coverage": float(finside.mean()),
+            "countries": {c: {"ads": len(i), "median_error": float(np.median(ferr[i]))} for c, i in ftest.groupby("country").indices.items() if len(i) >= GATE_MIN_ADS},
+        },
+    }
+    (args.out / "freelance.json").write_text(json.dumps(freelance))
+
     meta = {
         "version": time.strftime("%Y%m%d%H%M"),
         "encoder": json.loads((args.encoder_dir / "encoder.json").read_text()),
@@ -131,6 +180,7 @@ def main() -> None:
         "target": "log yearly gross pay, EUR (CHF and GBP at anchors fx), employees",
         "ads": len(df),
         # The API's daily quality check counts jobs first seen after this as unseen by the release.
+        "freelance": {k: freelance[k] for k in ("target", "categories", "projects", "held_out_companies")},
         "data_until": pd.to_datetime(df.first_seen, utc=True, format="mixed").max().isoformat(),
         "countries": df.country.value_counts().head(10).to_dict(),
         "held_out_companies": {

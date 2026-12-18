@@ -24,6 +24,8 @@ WORSE_COUNTRY = 0.01
 GATE_COUNTRY_ADS = 500
 
 ENCODER_FILES = ["model.int8.onnx", "tokenizer.json"]
+# Releases before the day rate model have no freelance.json, the API loads them without it.
+OPTIONAL_FILES = ["freelance.json"]
 PAY_FILES = ["labels.f16.npy", "labels.json", "pca.json", "model.json", "levels.json", "calibration.json", "vectors.json", "meta.json"]
 
 
@@ -79,7 +81,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         for name in ENCODER_FILES:
             shutil.copy(args.encoder_dir / name, Path(tmp) / name)
-        for name in PAY_FILES:
+        for name in PAY_FILES + [f for f in OPTIONAL_FILES if (args.pay_dir / f).exists()]:
             shutil.copy(args.pay_dir / name, Path(tmp) / name)
         commit = api.upload_folder(repo_id=args.repo, folder_path=tmp, commit_message=f"Release {version}: median error {meta['held_out_companies']['median_error']:.3f}, band coverage {meta['held_out_companies']['band_coverage']:.3f}" + (f", gate overridden: {args.force}" if problems else ""))
     api.create_tag(args.repo, tag=version, revision=commit.oid)

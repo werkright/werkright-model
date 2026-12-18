@@ -4,7 +4,7 @@ uv run --no-sync python -m werkright_model.freelance [--onnx artifacts/encoder/m
 
 The crawler stores a freelancer's stated rate as `pay_yearly`, the rate over FREELANCE_DAYS billable days of
 FREELANCE_DAY_HOURS hours (werkright-core pay.rs), so the day rate is `pay_yearly / FREELANCE_DAYS` whatever period
-the ad stated. Target is the log day rate in EUR. Features are the ones of the employee model, minus the contract
+the ad stated. Target is the log day rate in EUR, GBP rates converted at the release's fixed rate. Features are the ones of the employee model, minus the contract
 kind (always freelance) and working time (rarely stated for projects).
 
 Two baselines show what the model adds: the median day rate of all training ads, and the median of the ad's ISCO
@@ -12,6 +12,7 @@ two digit group.
 """
 
 import argparse
+import json
 from pathlib import Path
 
 import lightgbm as lgb
@@ -38,7 +39,10 @@ def load(data: Path) -> pd.DataFrame:
     freelance = df.freelance.astype(str).str.lower().isin(["t", "true"])
     # Monthly and yearly figures in ads marked freelance are mostly employee salaries (about 220 EUR a day), a
     # project rate is stated per hour or per day.
-    df = df[freelance & (df.pay_currency == "EUR") & df.pay_period.isin(["hour", "day"])].copy()
+    # GBP rates count in euros at the release's fixed ECB rate (anchors.json fx), like the employee model.
+    rates = {"EUR": 1.0, **json.loads((data / "anchors.json").read_text()).get("fx", {})}
+    df = df[freelance & df.pay_currency.isin(rates) & df.pay_period.isin(["hour", "day"])].copy()
+    df["pay_yearly"] = df.pay_yearly * df.pay_currency.map(rates)
     df["day_rate"] = df.pay_yearly / FREELANCE_DAYS
     df = df[df.day_rate.between(DAY_MIN, DAY_MAX)]
     df = df.drop_duplicates(["title", "company", "day_rate"])
