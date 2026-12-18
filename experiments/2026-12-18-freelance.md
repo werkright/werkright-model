@@ -50,6 +50,15 @@
 | LightGBM with asking rate | 14.1 % | 53.2 % | covers 80.6 %, width x2.01 | **17.3 %** | 15.3 % |
 
 **Findings.**
-- Worse overall and in the UK, one point better in DE on 58 test projects, which is within the noise of so few. Not shipped.
+- One run each looked worse in the UK and better in DE, but that was training noise: the model samples 60 % of its features per tree, so adding any column reshuffles every tree. Over 8 seeds each the asking rate changes nothing.
+
+| Mean of 8 seeds (min to max) | Without | With asking rate |
+|---|---|---|
+| All | 13.89 % (13.62 to 14.29) | 13.94 % (13.62 to 14.19) |
+| GB (324) | 15.24 % (14.56 to 16.01) | 15.24 % (14.62 to 15.87) |
+| DE (58) | 18.26 % (16.19 to 20.08) | 18.71 % (17.33 to 19.40) |
+
+- A DACH only feature leaves UK projects as they were, so markets do not leak into each other through it. Not shipped, because it does not help DACH either.
+- One run moves a country of 300 test projects by up to 1.5 points, so compare features over several seeds before trusting a difference.
 - Asking rates sit near the projects' rates in DACH already (760 against a DE project median of about 700), so the cell median adds little the occupation and country did not carry.
 - Worth trying again once DACH has a few hundred rated test projects, the only place it could help.
