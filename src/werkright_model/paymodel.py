@@ -13,6 +13,7 @@ has fewer than MIN_CALIBRATION ads.
 """
 
 import argparse
+import json
 import os
 from pathlib import Path
 
@@ -85,16 +86,26 @@ def embed(df: pd.DataFrame, encoder: str, onnx: Path | None = None) -> np.ndarra
     return vectors[df.clean.map(lookup).to_numpy(dtype=int)]
 
 
+def anchor_features(part: pd.DataFrame, levels: dict[str, float]) -> pd.DataFrame:
+    """Log official hourly wage of the job's NUTS 2 region (else NUTS 1, else country) and of its country."""
+    country = part.country.map(lambda c: levels.get(c, np.nan))
+    region = [levels.get(n2) or levels.get(n1) or levels.get(c) or np.nan for n2, n1, c in zip(part.nuts2, part.nuts1, part.country)]
+    return pd.DataFrame({"wage_region": np.log(np.asarray(region, dtype=float)), "wage_country": np.log(country.to_numpy(dtype=float))}, index=part.index)
+
+
 class Model:
     """One pay model: PCA of the title embedding, then LightGBM or GPBoost on top."""
 
-    def __init__(self, kind: str):
+    def __init__(self, kind: str, anchors: dict[str, float] | None = None):
         self.kind = kind
+        self.anchors = anchors
 
     def frame(self, part: pd.DataFrame, emb: np.ndarray, cats: list[str]) -> pd.DataFrame:
         x = pd.DataFrame(self.pca.transform(emb), index=part.index, columns=[f"e{i}" for i in range(DIMS)])
         x["experience_years"] = part.experience_years.astype(float)
         x["similarity"] = part.similarity.astype(float)
+        if self.anchors:
+            x = x.join(anchor_features(part, self.anchors))
         for c in cats:
             x[c] = pd.Categorical(part[c], categories=self.levels[c])
         return x
@@ -151,7 +162,9 @@ def main() -> None:
     ap.add_argument("--encoder", default="TechWolf/JobBERT-v3")
     ap.add_argument("--onnx", type=Path, help="embed with this exported encoder instead, as production does")
     ap.add_argument("--only", default="", help="run only these evaluations, for example 1")
+    ap.add_argument("--anchors", action="store_true", help="add the official wage levels of data/anchors.json as features")
     args = ap.parse_args()
+    anchors = json.loads((args.data / "anchors.json").read_text())["levels"] if args.anchors else None
     df = load(args.data)
     emb = embed(df, args.encoder, args.onnx)
     print(f"{len(df)} ads with stated yearly EUR pay, model {args.model}")
@@ -163,7 +176,7 @@ def main() -> None:
     inner = GroupShuffleSplit(n_splits=1, test_size=0.15, random_state=SEED)
     fi, ca = next(inner.split(df.iloc[tr], groups=df.company_key.iloc[tr]))
     fit, cal, test = df.iloc[tr].iloc[fi], df.iloc[tr].iloc[ca], df.iloc[te]
-    model = Model(args.model).fit(fit, emb[fit.index])
+    model = Model(args.model, anchors).fit(fit, emb[fit.index])
     widths = calibrate(cal, model.predict(cal, emb[cal.index]))
     pred = model.predict(test, emb[test.index])
     print("1. companies held out")
@@ -182,7 +195,7 @@ def main() -> None:
         if held.sum() < 100:
             continue
         rest = df[~held]
-        m = Model(args.model).fit(rest, emb[rest.index])
+        m = Model(args.model, anchors).fit(rest, emb[rest.index])
         part = df[held]
         report(f"  {country} unseen", part, m.predict(part, emb[part.index]))
 
@@ -192,7 +205,7 @@ def main() -> None:
     cutoff = posted.max() - pd.Timedelta(days=30)
     old, new = df[posted < cutoff], df[posted >= cutoff]
     if len(old) > 1000 and len(new) > 300:
-        m = Model(args.model).fit(old, emb[old.index])
+        m = Model(args.model, anchors).fit(old, emb[old.index])
         print("3. forward in time")
         report("  newest 30 days", new, m.predict(new, emb[new.index]))
 

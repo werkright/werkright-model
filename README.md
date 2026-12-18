@@ -21,6 +21,7 @@ uv run python -m werkright_model.esco                                   # ESCO o
 uv run python -m werkright_model.occupation                             # title to ESCO and ISCO for every job
 uv run python -m werkright_model.paymodel                               # the pay model, three evaluations per country
 uv run python -m werkright_model.export_onnx                            # title encoder to ONNX, fp32 and int8, checked
+uv run python -m werkright_model.anchors                                # official wage levels per country and region, data/anchors.json
 uv run python -m werkright_model.train                                  # the release, artifacts/pay/
 HF_TOKEN=... uv run python -m werkright_model.release                   # gate against the live release, then the private Hugging Face repo, tagged by version
 DATABASE_URL=... uv run python -m werkright_model.monitor               # a live release against stated pay, per country

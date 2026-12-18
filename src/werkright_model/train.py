@@ -10,7 +10,7 @@ occupation codes and title vectors the model learns from are the ones production
   levels.json                  the value list of every categorical feature, a value's index is its code
   calibration.json             half width of the 80 percent range in log pay per country, `*` for the rest
   vectors.json                 inputs with the expected log pay, the Rust implementation must reproduce them
-  meta.json                    version, data size and the evaluation numbers of this release
+  meta.json                    version, features, wage anchors (data/anchors.json), data size, evaluation numbers
 """
 
 import argparse
@@ -25,7 +25,7 @@ from sklearn.decomposition import PCA
 from sklearn.model_selection import GroupShuffleSplit
 
 from werkright_model.data import SEED
-from werkright_model.paymodel import CATEGORIES, DIMS, calibrate, load, onnx_encode, report
+from werkright_model.paymodel import CATEGORIES, DIMS, anchor_features, calibrate, load, onnx_encode, report
 
 LABEL_LANGUAGES = ["de", "en"]
 PARAMS = dict(objective="regression_l1", learning_rate=0.05, num_leaves=63, min_data_in_leaf=20, feature_fraction=0.6, verbose=-1, seed=SEED)
@@ -34,11 +34,15 @@ ROUNDS = 900
 GATE_MIN_ADS = 100
 
 
-def features(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]]) -> pd.DataFrame:
-    """The feature frame in the exact column order the API builds: title numbers, then numerics, then codes."""
+NUMERICS = ["experience_years", "similarity", "wage_region", "wage_country"]
+
+
+def features(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]], anchors: dict[str, float]) -> pd.DataFrame:
+    """The feature frame in the exact column order the API builds: title numbers, then NUMERICS, then codes."""
     x = pd.DataFrame(reduced, index=part.index, columns=[f"e{i}" for i in range(DIMS)])
     x["experience_years"] = part.experience_years.astype(float)
     x["similarity"] = part.similarity.astype(float)
+    x = x.join(anchor_features(part, anchors))
     for c in CATEGORIES:
         x[c] = pd.Categorical(part[c], categories=levels[c])
     return x
@@ -51,6 +55,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("artifacts/pay"))
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    anchors = json.loads((args.data / "anchors.json").read_text())["levels"]
     onnx = args.encoder_dir / "model.int8.onnx"
 
     esco = pd.read_parquet(args.data / "esco.parquet")
@@ -80,9 +85,9 @@ def main() -> None:
     pca = PCA(DIMS, random_state=SEED).fit(emb[fit.index])
     levels = {c: sorted(df[c].unique()) for c in CATEGORIES}
     reduce = lambda part: pca.transform(emb[part.index])
-    booster = lgb.train(PARAMS, lgb.Dataset(features(fit, reduce(fit), levels), fit.y), ROUNDS)
-    widths = calibrate(cal, booster.predict(features(cal, reduce(cal), levels)))
-    pred = booster.predict(features(test, reduce(test), levels))
+    booster = lgb.train(PARAMS, lgb.Dataset(features(fit, reduce(fit), levels, anchors), fit.y), ROUNDS)
+    widths = calibrate(cal, booster.predict(features(cal, reduce(cal), levels, anchors)))
+    pred = booster.predict(features(test, reduce(test), levels, anchors))
     report("held out companies", test, pred, widths)
     real = test.pay_yearly.to_numpy()
     err = np.abs(np.exp(pred) - real) / real
@@ -91,15 +96,15 @@ def main() -> None:
     release = pd.concat([fit, test])
     pca = PCA(DIMS, random_state=SEED).fit(emb[release.index])
     reduce = lambda part: pca.transform(emb[part.index])
-    booster = lgb.train(PARAMS, lgb.Dataset(features(release, reduce(release), levels), release.y), ROUNDS)
-    widths = calibrate(cal, booster.predict(features(cal, reduce(cal), levels)))
+    booster = lgb.train(PARAMS, lgb.Dataset(features(release, reduce(release), levels, anchors), release.y), ROUNDS)
+    widths = calibrate(cal, booster.predict(features(cal, reduce(cal), levels, anchors)))
 
     (args.out / "pca.json").write_text(json.dumps({"mean": pca.mean_.tolist(), "components": pca.components_.tolist()}))
     (args.out / "model.json").write_text(json.dumps(booster.dump_model()))
     (args.out / "levels.json").write_text(json.dumps(levels))
     (args.out / "calibration.json").write_text(json.dumps(widths))
     sample = cal.sample(50, random_state=SEED)
-    sample_x = features(sample, reduce(sample), levels)
+    sample_x = features(sample, reduce(sample), levels, anchors)
     cases = [
         {"title": t, "embedding": emb[i].tolist(), "features": [None if pd.isna(v) else (float(v) if not isinstance(v, str) else v) for v in sample_x.loc[i].tolist()], "codes": [int(sample_x[c].cat.codes.loc[i]) for c in CATEGORIES], "log_pay": float(p)}
         for i, t, p in zip(sample.index, sample.clean, booster.predict(sample_x))
@@ -110,7 +115,9 @@ def main() -> None:
         "encoder": json.loads((args.encoder_dir / "encoder.json").read_text()),
         "label_languages": LABEL_LANGUAGES,
         "dims": DIMS,
+        "numerics": NUMERICS,
         "categories": CATEGORIES,
+        "anchors": anchors,
         "target": "log yearly gross pay, EUR, employees",
         "ads": len(df),
         "countries": df.country.value_counts().head(10).to_dict(),
