@@ -19,9 +19,8 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 from sklearn.decomposition import PCA
-from sklearn.model_selection import GroupShuffleSplit
 
-from werkright_model.data import SEED
+from werkright_model.data import SEED, company_split
 from werkright_model.occupation import clean
 from werkright_model.paymodel import COVERAGE, DIMS, embed
 
@@ -60,10 +59,19 @@ def load(data: Path) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-def frame(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]]) -> pd.DataFrame:
+def asking_rate(part: pd.DataFrame, asking: dict) -> np.ndarray:
+    """Log median asking day rate of freelancers in the project's country and ISCO 2 group, else ISCO 1, else country."""
+    a2, a1, ac = asking["country_isco2"], asking["country_isco1"], asking["country"]
+    values = [a2.get(f"{c}|{g2}") or a1.get(f"{c}|{g1}") or ac.get(c) or np.nan for c, g2, g1 in zip(part.country, part.isco2, part.isco1)]
+    return np.log(np.asarray(values, dtype=float))
+
+
+def frame(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]], asking: dict | None = None) -> pd.DataFrame:
     x = pd.DataFrame(reduced, index=part.index, columns=[f"e{i}" for i in range(DIMS)])
     x["experience_years"] = part.experience_years.astype(float)
     x["similarity"] = part.similarity.astype(float)
+    if asking:
+        x["asking_rate"] = asking_rate(part, asking)
     for c in CATEGORIES:
         x[c] = pd.Categorical(part[c], categories=levels[c])
     return x
@@ -83,7 +91,9 @@ def main() -> None:
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--encoder", default="TechWolf/JobBERT-v3")
     ap.add_argument("--onnx", type=Path, help="embed with this exported encoder instead, as production does")
+    ap.add_argument("--asking", action="store_true", help="add the asking rate level of data/asking.json")
     args = ap.parse_args()
+    asking = json.loads((args.data / "asking.json").read_text()) if args.asking else None
 
     df = load(args.data)
     print(len(df), "freelance ads with a EUR day rate,", df.company_key.nunique(), "companies")
@@ -91,11 +101,7 @@ def main() -> None:
     print("stated periods", df.pay_period.value_counts().to_dict())
     emb = embed(df, args.encoder, args.onnx)
 
-    split = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=SEED)
-    tr, te = next(split.split(df, groups=df.company_key))
-    inner = GroupShuffleSplit(n_splits=1, test_size=0.15, random_state=SEED)
-    fi, ca = next(inner.split(df.iloc[tr], groups=df.company_key.iloc[tr]))
-    fit, cal, test = df.iloc[tr].iloc[fi], df.iloc[tr].iloc[ca], df.iloc[te]
+    fit, cal, test = company_split(df)
     print(f"fit {len(fit)}, calibration {len(cal)}, test {len(test)} (companies held out)")
 
     line("median of all", errors(test, np.full(len(test), fit.y.median())))
@@ -105,9 +111,9 @@ def main() -> None:
     pca = PCA(DIMS, random_state=SEED).fit(emb[fit.index])
     levels = {c: sorted(df[c].unique()) for c in CATEGORIES}
     reduce = lambda part: pca.transform(emb[part.index])
-    booster = lgb.train(PARAMS, lgb.Dataset(frame(fit, reduce(fit), levels), fit.y), ROUNDS)
-    width = float(np.quantile(np.abs(cal.y.to_numpy() - booster.predict(frame(cal, reduce(cal), levels))), min(1.0, COVERAGE * (1 + 1 / len(cal)))))
-    pred = booster.predict(frame(test, reduce(test), levels))
+    booster = lgb.train(PARAMS, lgb.Dataset(frame(fit, reduce(fit), levels, asking), fit.y), ROUNDS)
+    width = float(np.quantile(np.abs(cal.y.to_numpy() - booster.predict(frame(cal, reduce(cal), levels, asking))), min(1.0, COVERAGE * (1 + 1 / len(cal)))))
+    pred = booster.predict(frame(test, reduce(test), levels, asking))
     inside = np.abs(test.y.to_numpy() - pred) <= width
     line("LightGBM", errors(test, pred), f"  80% band covers {inside.mean() * 100:5.1f}%, width x{np.exp(2 * width):.2f}")
     for country, idx in test.groupby("country").indices.items():

@@ -35,5 +35,21 @@
 
 **Findings.**
 - With the UK the rates spread far wider (the median alone misses by 23 %), and the model now earns its place: 9 points better than one number, 4 better than the occupation group, as good as the employee model.
-- German freelance boards mostly hide rates (freelancermap shows a budget on none of 10,013 projects, the other boards rarely), so DACH stays thin. Freelancer profile rates are not usable (freelancermap's terms forbid commercial reuse, GULP's public profiles show no rate). Published market studies (freelancermap Freelancer-Kompass, GULP rate figures) could anchor DACH like Eurostat anchors salaries.
+- German freelance boards mostly hide rates (the largest shows a budget on none of 10,013 projects, the others rarely), so DACH stays thin. Freelancers' asking rates on public profiles and published rate studies could anchor DACH like Eurostat anchors salaries, see the third run.
 - Shipped as the day rate model inside the pay model release (freelance.json), estimates per day in the local currency, outside the euro area only for countries measured at 25 % or better.
+
+## Third run, freelancers' asking rates as a feature
+
+**Question.** Does the median rate freelancers ask in their public profiles, per country and occupation, help the day rate model where projects rarely state one?
+
+**Setup.** 10,505 public freelancer profiles with an hourly rate (title, country, rate, currency only), coded to ISCO like jobs and turned into medians of at least 15 profiles (`werkright_model.asking`, 27 country and ISCO 2 cells, 13 country and ISCO 1, 7 countries: DE 760, AT 800, CH 1,032 EUR a day at 8 hours). The profiles were almost all DACH, none from the UK. The rows were deleted after aggregating. Feature `asking_rate` (most specific cell available, else missing) through `--asking`. Held out companies now come from a hash of the company key (data.company_split), so the baseline was run again on that split.
+
+| Model | Median error | Within 15 % | 80 % band | DE (58) | GB (324) |
+|---|---|---|---|---|---|
+| LightGBM | **13.7 %** | **54.1 %** | covers 79.6 %, width x1.96 | 18.4 % | **14.7 %** |
+| LightGBM with asking rate | 14.1 % | 53.2 % | covers 80.6 %, width x2.01 | **17.3 %** | 15.3 % |
+
+**Findings.**
+- Worse overall and in the UK, one point better in DE on 58 test projects, which is within the noise of so few. Not shipped.
+- Asking rates sit near the projects' rates in DACH already (760 against a DE project median of about 700), so the cell median adds little the occupation and country did not carry.
+- Worth trying again once DACH has a few hundred rated test projects, the only place it could help.
