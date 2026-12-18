@@ -86,17 +86,28 @@ def embed(df: pd.DataFrame, encoder: str, onnx: Path | None = None) -> np.ndarra
     return vectors[df.clean.map(lookup).to_numpy(dtype=int)]
 
 
-def anchor_features(part: pd.DataFrame, levels: dict[str, float]) -> pd.DataFrame:
-    """Log official hourly wage of the job's NUTS 2 region (else NUTS 1, else country) and of its country."""
+def anchor_features(part: pd.DataFrame, anchors: dict) -> pd.DataFrame:
+    """Official wage levels as log features: the hourly gross wage of the job's NUTS 2 region (else NUTS 1, else
+    country) and of its country, and the mean annual earnings of its ISCO major group in its country (else the
+    country's mean, else the EU's group)."""
+    levels, jobs = anchors["levels"], anchors["occupations"]
     country = part.country.map(lambda c: levels.get(c, np.nan))
     region = [levels.get(n2) or levels.get(n1) or levels.get(c) or np.nan for n2, n1, c in zip(part.nuts2, part.nuts1, part.country)]
-    return pd.DataFrame({"wage_region": np.log(np.asarray(region, dtype=float)), "wage_country": np.log(country.to_numpy(dtype=float))}, index=part.index)
+    occupation = [jobs.get(c, {}).get(g or "*") or jobs.get(c, {}).get("*") or jobs["EU"].get(g or "*") or np.nan for c, g in zip(part.country, part.isco1)]
+    return pd.DataFrame(
+        {
+            "wage_region": np.log(np.asarray(region, dtype=float)),
+            "wage_country": np.log(country.to_numpy(dtype=float)),
+            "wage_occupation": np.log(np.asarray(occupation, dtype=float)),
+        },
+        index=part.index,
+    )
 
 
 class Model:
     """One pay model: PCA of the title embedding, then LightGBM or GPBoost on top."""
 
-    def __init__(self, kind: str, anchors: dict[str, float] | None = None):
+    def __init__(self, kind: str, anchors: dict | None = None):
         self.kind = kind
         self.anchors = anchors
 
@@ -110,6 +121,14 @@ class Model:
             x[c] = pd.Categorical(part[c], categories=self.levels[c])
         return x
 
+    @staticmethod
+    def codes(x: pd.DataFrame, cats: list[str]) -> pd.DataFrame:
+        """Categories as integer codes: GPBoost's LightGBM fork mispredicted pandas categoricals (84 % median error)."""
+        x = x.copy()
+        for c in cats:
+            x[c] = x[c].cat.codes
+        return x
+
     def fit(self, part: pd.DataFrame, emb: np.ndarray) -> "Model":
         self.pca = PCA(DIMS, random_state=SEED).fit(emb)
         self.levels = {c: sorted(part[c].unique()) for c in CATEGORIES}
@@ -120,8 +139,10 @@ class Model:
         import gpboost as gpb
 
         cats = [c for c in CATEGORIES if c not in GROUPS]
-        self.gp = gpb.GPModel(group_data=part[GROUPS].to_numpy(), likelihood="gaussian")
-        data = gpb.Dataset(self.frame(part, emb, cats), part.y.to_numpy())
+        # Exact inversion: with thousands of companies GPBoost picks conjugate gradients, which diverged (NaN, or
+        # 80 percent ranges 66 times wide and 82 percent median error).
+        self.gp = gpb.GPModel(group_data=part[GROUPS].to_numpy(), likelihood="gaussian", matrix_inversion_method="cholesky")
+        data = gpb.Dataset(self.codes(self.frame(part, emb, cats), cats), part.y.to_numpy(), categorical_feature=cats)
         self.booster = gpb.train(params={**params, "objective": "regression"}, train_set=data, gp_model=self.gp, num_boost_round=600)
         return self
 
@@ -129,7 +150,7 @@ class Model:
         if self.kind == "lightgbm":
             return self.booster.predict(self.frame(part, emb, CATEGORIES))
         cats = [c for c in CATEGORIES if c not in GROUPS]
-        out = self.booster.predict(data=self.frame(part, emb, cats), group_data_pred=part[GROUPS].to_numpy(), predict_var=False, pred_latent=False)
+        out = self.booster.predict(data=self.codes(self.frame(part, emb, cats), cats), group_data_pred=part[GROUPS].to_numpy(), predict_var=False, pred_latent=False)
         return np.asarray(out["response_mean"])
 
 
@@ -164,7 +185,7 @@ def main() -> None:
     ap.add_argument("--only", default="", help="run only these evaluations, for example 1")
     ap.add_argument("--anchors", action="store_true", help="add the official wage levels of data/anchors.json as features")
     args = ap.parse_args()
-    anchors = json.loads((args.data / "anchors.json").read_text())["levels"] if args.anchors else None
+    anchors = json.loads((args.data / "anchors.json").read_text()) if args.anchors else None
     df = load(args.data)
     emb = embed(df, args.encoder, args.onnx)
     print(f"{len(df)} ads with stated yearly EUR pay, model {args.model}")

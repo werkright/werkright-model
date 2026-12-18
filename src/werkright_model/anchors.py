@@ -8,6 +8,10 @@ gross wages and salaries in compensation (nama_10_a10, D11 over D1). Compensatio
 contributions, which differ a lot between countries (France far above Germany), the ads state gross pay. So the
 level is the gross pay of an hour of work there, and says how pay in a region compares with the rest even where we
 have few ads. Source: Eurostat, CC BY 4.0. Switzerland is not in the regional tables.
+
+Per occupation the levels are the mean gross annual earnings of each ISCO major group per country from the Structure
+of Earnings Survey 2022 (earn_ses22_28, enterprises with 10 or more employees, both sexes, all ages, EUR), so the
+model knows that a manager in France earns less than one in Germany while a nurse does too, by a different factor.
 """
 
 import argparse
@@ -61,14 +65,40 @@ def levels() -> dict[str, float]:
     return {(ISO.get(geo, geo) if len(geo) == 2 else geo): round(rate, 2) for geo, (_, rate) in sorted(best.items())}
 
 
+def occupations() -> dict[str, dict[str, float]]:
+    """Mean annual earnings per country and ISCO major group (`1` to `9`, `0`, `*` for all), EU27 as `EU`."""
+    ses = table("earn_ses22_28", {"sex": "T", "indic_se": "ERN", "age": "TOTAL", "sizeclas": "GE10", "unit": "EUR"}, "", "isco08")
+    out: dict[str, dict[str, float]] = {}
+    for (geo, _, group), value in ses.items():
+        code = "*" if group == "TOTAL" else group[2:] if len(group) == 3 else None
+        if code is None or len(geo) not in (2, 9):
+            continue
+        name = "EU" if geo == "EU27_2020" else ISO.get(geo, geo)
+        if len(geo) == 9 and name != "EU":
+            continue
+        out.setdefault(name, {})[code] = round(value)
+    return dict(sorted(out.items()))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("data"))
     args = ap.parse_args()
     rates = levels()
+    jobs = occupations()
     path = args.out / "anchors.json"
-    path.write_text(json.dumps({"unit": "EUR gross wages and salaries per employee hour", "source": "Eurostat nama_10r_2coe, nama_10r_2emhrw, nama_10_a10 (CC BY 4.0)", "levels": rates}, indent=1))
-    print(path, len(rates), "regions and countries")
+    path.write_text(
+        json.dumps(
+            {
+                "unit": "EUR gross wages and salaries per employee hour",
+                "source": "Eurostat nama_10r_2coe, nama_10r_2emhrw, nama_10_a10, earn_ses22_28 (CC BY 4.0)",
+                "levels": rates,
+                "occupations": jobs,
+            },
+            indent=1,
+        )
+    )
+    print(path, len(rates), "regions and countries,", len(jobs), "countries by occupation")
 
 
 if __name__ == "__main__":

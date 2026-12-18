@@ -26,6 +26,7 @@ uv run python -m werkright_model.train                                  # the re
 HF_TOKEN=... uv run python -m werkright_model.release                   # gate against the live release, then the private Hugging Face repo, tagged by version
 DATABASE_URL=... uv run python -m werkright_model.monitor               # a live release against stated pay, per country
 uv run python -m werkright_model.freelance                              # day rate experiment for freelance projects (not shipped)
+uv run python -m werkright_model.contract                               # contract type from the ad text (not shipped)
 ```
 
 The API (werkright-api, `services/estimate`) loads a release by its tag, refuses it unless it reproduces the release's own `vectors.json`, and estimates every open employee job in the background.

@@ -25,6 +25,7 @@ from sklearn.decomposition import PCA
 from sklearn.model_selection import GroupShuffleSplit
 
 from werkright_model.data import SEED
+from werkright_model.occupation import label_language
 from werkright_model.paymodel import CATEGORIES, DIMS, anchor_features, calibrate, load, onnx_encode, report
 
 LABEL_LANGUAGES = ["de", "en"]
@@ -34,10 +35,10 @@ ROUNDS = 900
 GATE_MIN_ADS = 100
 
 
-NUMERICS = ["experience_years", "similarity", "wage_region", "wage_country"]
+NUMERICS = ["experience_years", "similarity", "wage_region", "wage_country", "wage_occupation"]
 
 
-def features(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]], anchors: dict[str, float]) -> pd.DataFrame:
+def features(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]], anchors: dict) -> pd.DataFrame:
     """The feature frame in the exact column order the API builds: title numbers, then NUMERICS, then codes."""
     x = pd.DataFrame(reduced, index=part.index, columns=[f"e{i}" for i in range(DIMS)])
     x["experience_years"] = part.experience_years.astype(float)
@@ -55,14 +56,16 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("artifacts/pay"))
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    anchors = json.loads((args.data / "anchors.json").read_text())["levels"]
+    anchors = json.loads((args.data / "anchors.json").read_text())
     onnx = args.encoder_dir / "model.int8.onnx"
 
     esco = pd.read_parquet(args.data / "esco.parquet")
-    esco = esco[esco.lang.isin(LABEL_LANGUAGES)].drop_duplicates(["uri", "label"]).reset_index(drop=True)
+    # One block per language, in LABEL_LANGUAGES order, so the API scans only the block of a job's market language.
+    esco = esco[esco.lang.isin(LABEL_LANGUAGES)].drop_duplicates(["lang", "uri", "label"])
+    esco = esco.sort_values("lang", key=lambda l: l.map(LABEL_LANGUAGES.index), kind="stable").reset_index(drop=True)
     labels = onnx_encode(onnx, esco.label.tolist()).astype(np.float16)
     np.save(args.out / "labels.f16.npy", labels)
-    (args.out / "labels.json").write_text(json.dumps({"uri": esco.uri.tolist(), "isco": esco.isco.tolist()}))
+    (args.out / "labels.json").write_text(json.dumps({"uri": esco.uri.tolist(), "isco": esco.isco.tolist(), "lang": esco.lang.tolist()}))
     print(len(esco), "ESCO labels encoded")
 
     df = load(args.data).drop(columns=["isco", "similarity"])
@@ -70,9 +73,15 @@ def main() -> None:
     vectors = onnx_encode(onnx, titles.tolist())
     row = df.clean.map(dict(zip(titles, range(len(titles))))).to_numpy(dtype=int)
     emb = vectors[row]
-    sims = emb.astype(np.float16) @ labels.T
-    best = sims.argmax(1)
-    df["similarity"] = sims[np.arange(len(df)), best].astype(float)
+    # Each job against the labels of its market's language only (werkright_model.occupation, label_language).
+    best = np.zeros(len(df), dtype=int)
+    df["similarity"] = 0.0
+    for lang, rows in df.groupby(df.country.map(label_language)).indices.items():
+        block = np.flatnonzero(esco.lang.to_numpy() == lang)
+        sims = emb[rows].astype(np.float16) @ labels[block].T
+        pick = sims.argmax(1)
+        best[rows] = block[pick]
+        df.loc[df.index[rows], "similarity"] = sims[np.arange(len(rows)), pick].astype(float)
     isco = esco.isco.to_numpy()[best]
     df["isco1"], df["isco2"], df["isco3"] = [pd.Series(isco, index=df.index).str[:n] for n in (1, 2, 3)]
 
@@ -117,9 +126,11 @@ def main() -> None:
         "dims": DIMS,
         "numerics": NUMERICS,
         "categories": CATEGORIES,
-        "anchors": anchors,
+        "anchors": {"levels": anchors["levels"], "occupations": anchors["occupations"]},
         "target": "log yearly gross pay, EUR, employees",
         "ads": len(df),
+        # The API's daily quality check counts jobs first seen after this as unseen by the release.
+        "data_until": pd.to_datetime(df.first_seen, utc=True, format="mixed").max().isoformat(),
         "countries": df.country.value_counts().head(10).to_dict(),
         "held_out_companies": {
             "median_error": float(np.median(err)),
