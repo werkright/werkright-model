@@ -19,7 +19,7 @@ copy (
          j.data->>'working_time' as working_time, j.data->>'seniority' as seniority,
          (j.data->>'experience_years')::float8 as experience_years, j.data->'nuts'->>0 as nuts3,
          j.data->>'workplace' as workplace, j.data->>'employment_type' as employment_type,
-         j.pay_yearly, j.pay_currency, j.data->'pay'->>'period' as pay_period, j.data->'pay'->>'inferred' as pay_inferred,
+         j.pay_yearly, j.pay_currency, j.data->'pay'->>'period' as pay_period, j.data->'pay'->>'inferred' as pay_inferred, j.data->'pay'->>'from' as pay_from,
          j.posted_at, j.first_seen, coalesce(j.data->'locations'->>0, '') as location,
          left(j.data->>'description', 3000) as description
   from job_raw j left join source s on s.id = j.source_id
