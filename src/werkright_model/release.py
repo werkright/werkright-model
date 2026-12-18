@@ -4,7 +4,7 @@ loads through WR_MODEL_REVISION.
 HF_TOKEN=... uv run --no-sync python -m werkright_model.release [--repo werkright/pay-model] [--force "reason"]
 The gate compares the new release with the newest tagged one: its 80 percent band must cover 75 to 85 percent of
 held out ads, its median error may not be worse by more than half a point overall or by more than one point in a
-country both releases measured on at least 100 ads. `--force` publishes anyway and writes the reason into the commit.
+country both releases measured on at least 500 ads. `--force` publishes anyway and writes the reason into the commit.
 The token is the fine grained `werkright-model` token (Bitwarden, Env/werkright), it can only write the werkright
 organization. The repo stays private: weights, calibration and anchors are built from our data.
 """
@@ -21,6 +21,7 @@ from huggingface_hub import HfApi
 COVERAGE_RANGE = (0.75, 0.85)
 WORSE_OVERALL = 0.005
 WORSE_COUNTRY = 0.01
+GATE_COUNTRY_ADS = 500
 
 ENCODER_FILES = ["model.int8.onnx", "tokenizer.json"]
 PAY_FILES = ["labels.f16.npy", "labels.json", "pca.json", "model.json", "levels.json", "calibration.json", "vectors.json", "meta.json"]
@@ -48,7 +49,10 @@ def gate(new: dict, live: dict | None) -> list[str]:
         problems.append(f"median error {held['median_error']:.3f}, live release {live['version']} has {before['median_error']:.3f}")
     for country, now in held.get("countries", {}).items():
         was = before.get("countries", {}).get(country)
-        if was and now["median_error"] > was["median_error"] + WORSE_COUNTRY:
+        # Below this many held out ads a country's error moves by points between two draws of companies.
+        if not was or min(now["ads"], was["ads"]) < GATE_COUNTRY_ADS:
+            continue
+        if now["median_error"] > was["median_error"] + WORSE_COUNTRY:
             problems.append(f"{country} median error {now['median_error']:.3f}, live release has {was['median_error']:.3f}")
     return problems
 

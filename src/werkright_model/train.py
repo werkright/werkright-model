@@ -31,8 +31,9 @@ from werkright_model.paymodel import CATEGORIES, DIMS, anchor_features, calibrat
 LABEL_LANGUAGES = ["de", "en"]
 PARAMS = dict(objective="regression_l1", learning_rate=0.05, num_leaves=63, min_data_in_leaf=20, feature_fraction=0.6, verbose=-1, seed=SEED)
 ROUNDS = 900
-# A country's held out error is recorded, and gated by release.py, from this many test ads on.
-GATE_MIN_ADS = 100
+# A country's held out error is recorded from this many test ads on. release.py gates countries from 500 ads, the
+# API shows estimates outside the euro area only for countries recorded here with a small enough error.
+GATE_MIN_ADS = 30
 
 
 NUMERICS = ["experience_years", "similarity", "wage_region", "wage_country", "wage_occupation"]
