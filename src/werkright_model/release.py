@@ -4,7 +4,7 @@ loads through WR_MODEL_REVISION.
 HF_TOKEN=... uv run --no-sync python -m werkright_model.release [--repo werkright/pay-model] [--force "reason"]
 The gate compares the new release with the newest tagged one: its 80 percent band must cover 75 to 85 percent of
 held out ads, its median error may not be worse by more than half a point overall or by more than one point in a
-country both releases measured on at least 500 ads. `--force` publishes anyway and writes the reason into the commit.
+country both releases measured on at least 500 ads. Both must hold out the same companies (meta `split`). `--force` publishes anyway and writes the reason into the commit.
 The token is the fine grained `werkright-model` token (Bitwarden, Env/werkright), it can only write the werkright
 organization. The repo stays private: weights, calibration and anchors are built from our data.
 """
@@ -45,6 +45,9 @@ def gate(new: dict, live: dict | None) -> list[str]:
     if not low <= held["band_coverage"] <= high:
         problems.append(f"band covers {held['band_coverage']:.3f} of held out ads, outside {low} to {high}")
     if live is None:
+        return problems
+    if live.get("split") != new.get("split"):
+        problems.append(f"live release {live['version']} held out other companies (split {live.get('split', 'shuffled')}), its errors do not compare")
         return problems
     before = live["held_out_companies"]
     if held["median_error"] > before["median_error"] + WORSE_OVERALL:

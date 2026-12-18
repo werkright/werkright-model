@@ -22,9 +22,8 @@ import numpy as np
 import pandas as pd
 from sentence_transformers import SentenceTransformer
 from sklearn.decomposition import PCA
-from sklearn.model_selection import GroupShuffleSplit
 
-from werkright_model.data import SEED
+from werkright_model.data import SEED, company_split
 from werkright_model.occupation import clean
 
 os.environ.setdefault("USE_HUB_KERNELS", "NO")
@@ -195,11 +194,7 @@ def main() -> None:
     print(df.country.value_counts().head(8).to_dict())
 
     # 1. Whole companies held out, a calibration slice of the training companies for the ranges.
-    split = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=SEED)
-    tr, te = next(split.split(df, groups=df.company_key))
-    inner = GroupShuffleSplit(n_splits=1, test_size=0.15, random_state=SEED)
-    fi, ca = next(inner.split(df.iloc[tr], groups=df.company_key.iloc[tr]))
-    fit, cal, test = df.iloc[tr].iloc[fi], df.iloc[tr].iloc[ca], df.iloc[te]
+    fit, cal, test = company_split(df)
     model = Model(args.model, anchors).fit(fit, emb[fit.index])
     widths = calibrate(cal, model.predict(cal, emb[cal.index]))
     pred = model.predict(test, emb[test.index])

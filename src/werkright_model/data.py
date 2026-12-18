@@ -1,6 +1,7 @@
 """Loads the exported ads with stated pay and splits them so that no company is on both sides."""
 
 import csv
+import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,7 @@ from sklearn.model_selection import GroupShuffleSplit
 YEARLY_MIN, YEARLY_MAX = 15_000, 250_000
 GENDER_MARKERS = r"\((m|w|d|f|x|gn|all genders)[^)]*\)|m/w/d|w/m/d|\*in\b|:in\b"
 SEED = 7
+TEST_SHARE, CALIBRATION_SHARE = 0.2, 0.12
 
 
 @dataclass
@@ -42,3 +44,12 @@ def by_company(df: pd.DataFrame, test_size: float = 0.2, seed: int = SEED) -> Sp
     split = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
     a, b = next(split.split(df, groups=df.company.str.lower()))
     return Split(df.iloc[a].copy(), df.iloc[b].copy())
+
+
+def company_split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Fit, calibration and test parts by a hash of company_key, so every export holds out the same employers and
+    two releases are measured on the same companies (a shuffled split drew new ones whenever the data changed)."""
+    slot = df.company_key.map(lambda k: int.from_bytes(hashlib.blake2b(k.encode(), digest_size=8).digest(), "big") / 2**64)
+    test = slot < TEST_SHARE
+    cal = ~test & (slot < TEST_SHARE + CALIBRATION_SHARE)
+    return df[~test & ~cal], df[cal], df[test]

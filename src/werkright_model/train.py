@@ -23,9 +23,8 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 from sklearn.decomposition import PCA
-from sklearn.model_selection import GroupShuffleSplit
 
-from werkright_model.data import SEED
+from werkright_model.data import SEED, company_split
 from werkright_model.freelance import CATEGORIES as FREELANCE_CATEGORIES
 from werkright_model.freelance import PARAMS as FREELANCE_PARAMS
 from werkright_model.freelance import ROUNDS as FREELANCE_ROUNDS
@@ -96,11 +95,7 @@ def main() -> None:
     df, emb = code(load(args.data))
 
     # Evaluation on held out companies, then the release model on everything but the calibration slice.
-    split = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=SEED)
-    tr, te = next(split.split(df, groups=df.company_key))
-    inner = GroupShuffleSplit(n_splits=1, test_size=0.15, random_state=SEED)
-    fi, ca = next(inner.split(df.iloc[tr], groups=df.company_key.iloc[tr]))
-    fit, cal, test = df.iloc[tr].iloc[fi], df.iloc[tr].iloc[ca], df.iloc[te]
+    fit, cal, test = company_split(df)
     pca = PCA(DIMS, random_state=SEED).fit(emb[fit.index])
     levels = {c: sorted(df[c].unique()) for c in CATEGORIES}
     reduce = lambda part: pca.transform(emb[part.index])
@@ -134,9 +129,7 @@ def main() -> None:
     fcats = FREELANCE_CATEGORIES
     flevels = {c: sorted(fdf[c].unique()) for c in fcats}
     freduce = lambda part: pca.transform(femb[part.index])
-    ftr, fte = next(GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=SEED).split(fdf, groups=fdf.company_key))
-    ffi, fca = next(GroupShuffleSplit(n_splits=1, test_size=0.15, random_state=SEED).split(fdf.iloc[ftr], groups=fdf.company_key.iloc[ftr]))
-    ffit, fcal, ftest = fdf.iloc[ftr].iloc[ffi], fdf.iloc[ftr].iloc[fca], fdf.iloc[fte]
+    ffit, fcal, ftest = company_split(fdf)
     frame = lambda part: features(part, freduce(part), flevels, anchors, fcats)
     fbooster = lgb.train(FREELANCE_PARAMS, lgb.Dataset(frame(ffit), ffit.y), FREELANCE_ROUNDS)
     fwidths = calibrate(fcal, fbooster.predict(frame(fcal)))
@@ -174,6 +167,7 @@ def main() -> None:
         "encoder": json.loads((args.encoder_dir / "encoder.json").read_text()),
         "label_languages": LABEL_LANGUAGES,
         "dims": DIMS,
+        "split": "company hash",
         "numerics": NUMERICS,
         "categories": CATEGORIES,
         "anchors": {"levels": anchors["levels"], "occupations": anchors["occupations"], "fx": anchors.get("fx", {})},
