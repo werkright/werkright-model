@@ -17,7 +17,15 @@ uv sync
 DATABASE_URL=postgres://... uv run python -m werkright_model.export     # ads with stated pay into data/
 uv run python -m werkright_model.baselines                              # medians, TF-IDF, frozen encoder + LightGBM
 uv run python -m werkright_model.finetune --base TechWolf/JobBERT-v3 --text
+uv run python -m werkright_model.esco                                   # ESCO occupations, all languages, into data/
+uv run python -m werkright_model.occupation                             # title to ESCO and ISCO for every job
+uv run python -m werkright_model.paymodel                               # the pay model, three evaluations per country
+uv run python -m werkright_model.export_onnx                            # title encoder to ONNX, fp32 and int8, checked
+uv run python -m werkright_model.train                                  # the release, artifacts/pay/
+HF_TOKEN=... uv run python -m werkright_model.release                   # private Hugging Face repo, tagged by version
 ```
+
+The API (werkright-api, `services/estimate`) loads a release by its tag, refuses it unless it reproduces the release's own `vectors.json`, and estimates every open employee job in the background.
 
 All scripts hold out whole companies for testing and report the median percent error, the share of ads within 15 percent of the stated pay and the mean absolute error, overall and per country.
 
