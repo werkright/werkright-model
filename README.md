@@ -22,7 +22,9 @@ uv run python -m werkright_model.occupation                             # title 
 uv run python -m werkright_model.paymodel                               # the pay model, three evaluations per country
 uv run python -m werkright_model.export_onnx                            # title encoder to ONNX, fp32 and int8, checked
 uv run python -m werkright_model.train                                  # the release, artifacts/pay/
-HF_TOKEN=... uv run python -m werkright_model.release                   # private Hugging Face repo, tagged by version
+HF_TOKEN=... uv run python -m werkright_model.release                   # gate against the live release, then the private Hugging Face repo, tagged by version
+DATABASE_URL=... uv run python -m werkright_model.monitor               # a live release against stated pay, per country
+uv run python -m werkright_model.freelance                              # day rate experiment for freelance projects (not shipped)
 ```
 
 The API (werkright-api, `services/estimate`) loads a release by its tag, refuses it unless it reproduces the release's own `vectors.json`, and estimates every open employee job in the background.

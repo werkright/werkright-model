@@ -30,6 +30,8 @@ from werkright_model.paymodel import CATEGORIES, DIMS, calibrate, load, onnx_enc
 LABEL_LANGUAGES = ["de", "en"]
 PARAMS = dict(objective="regression_l1", learning_rate=0.05, num_leaves=63, min_data_in_leaf=20, feature_fraction=0.6, verbose=-1, seed=SEED)
 ROUNDS = 900
+# A country's held out error is recorded, and gated by release.py, from this many test ads on.
+GATE_MIN_ADS = 100
 
 
 def features(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]]) -> pd.DataFrame:
@@ -112,7 +114,12 @@ def main() -> None:
         "target": "log yearly gross pay, EUR, employees",
         "ads": len(df),
         "countries": df.country.value_counts().head(10).to_dict(),
-        "held_out_companies": {"median_error": float(np.median(err)), "within_15": float(np.mean(err < 0.15)), "band_coverage": float(inside.mean())},
+        "held_out_companies": {
+            "median_error": float(np.median(err)),
+            "within_15": float(np.mean(err < 0.15)),
+            "band_coverage": float(inside.mean()),
+            "countries": {c: {"ads": len(i), "median_error": float(np.median(err[i]))} for c, i in test.groupby("country").indices.items() if len(i) >= GATE_MIN_ADS},
+        },
     }
     (args.out / "meta.json").write_text(json.dumps(meta, indent=2))
     print("written", args.out, meta["version"])
