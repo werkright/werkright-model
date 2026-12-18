@@ -21,4 +21,14 @@
 - France with companies held out gets worse, on 103 ads, inside the noise of one seed.
 - Adopted. The release sorts its labels into one block per language, the API scans only the block of a job's market, which also halves the scan.
 
-**Next.** French, Dutch, Spanish and Italian labels for those markets once they have enough ads, the rule is one line per country.
+**Follow up, the same day: native labels for more markets.** Dutch labels for NL, French for FR, Spanish, Italian and Portuguese for ES, IT and PT, everything else as before.
+
+| Evaluation | German for DACH, English elsewhere | Plus nl, fr, es, it, pt |
+|---|---|---|
+| Companies held out, all | 13.8 % | 13.5 % |
+| Netherlands | 15.2 % | 15.0 % |
+| France (103 ads) | 25.1 % | 28.3 % |
+| Netherlands never seen | 13.6 % | 14.1 % |
+| France never seen | 26.9 % | 28.6 % |
+
+Not adopted. The two markets it targets get no better (worse where the country is unseen), and the overall change is inside the noise: the German and Austrian codes were identical in both runs and still moved by 0.3 points. Many Dutch and French ads, tech ones above all, carry English titles, which English labels already match. It would also cost the API about 80 MB more labels.
