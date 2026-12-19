@@ -6,7 +6,8 @@ uv run --no-sync python -m werkright_model.fields --labels <dir> [--out artifact
 
 The labels (one JSON object per ad: id and the fields, IT and the rest as the labelling guide defines them) and the
 ads they belong to (sample*.jsonl: id, title, employment_type, description) stay outside this repo. Each head says
-unknown below a confidence chosen on held out folds so that at most MAX_WRONG of the values it sets are wrong.
+unknown below a confidence chosen on held out folds so that at most MAX_WRONG (or the field's own limit) of the values
+it sets are wrong.
 """
 
 import argparse
@@ -28,6 +29,8 @@ BUCKETS = 1 << 18
 TITLE_WEIGHT = 0.5
 C = 8.0
 MAX_WRONG = 0.10
+# Level from the title alone was wrong 14 percent of the time and found 17 percent: at that error the head finds 66.
+MAX_WRONG_BY_FIELD = {"seniority": 0.15}
 FIELDS = ["contract", "working_time", "seniority", "workplace", "it", "field"]
 WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
@@ -82,8 +85,8 @@ def value(label: dict, field: str) -> str:
     return str(v).lower() if field == "it" else (v or "unknown")
 
 
-def threshold(prob: np.ndarray, classes: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
-    """The lowest confidence at which the values set are wrong at most MAX_WRONG, with the share of stated values found."""
+def threshold(prob: np.ndarray, classes: np.ndarray, y: np.ndarray, max_wrong: float) -> tuple[float, float, float]:
+    """The lowest confidence at which the values set are wrong at most max_wrong, with the share of stated values found."""
     best = classes[prob.argmax(1)]
     conf = prob.max(1)
     known = y != "unknown"
@@ -91,7 +94,7 @@ def threshold(prob: np.ndarray, classes: np.ndarray, y: np.ndarray) -> tuple[flo
         pred = np.where((conf >= t) & (best != "unknown"), best, "unknown")
         said = pred != "unknown"
         wrong = float(np.mean(pred[said] != y[said])) if said.any() else 0.0
-        if wrong <= MAX_WRONG:
+        if wrong <= max_wrong:
             return float(t), wrong, float(np.mean(pred[known] == y[known]))
     return 1.0, 0.0, 0.0
 
@@ -126,7 +129,7 @@ def main() -> None:
         for fit, test in StratifiedKFold(5, shuffle=True, random_state=1).split(np.zeros(len(yk)), yk):
             prob[test] = model().fit(xk[fit], yk[fit]).predict_proba(xk[test])
         classes = np.unique(yk)
-        cut, wrong, found = threshold(prob, classes, yk)
+        cut, wrong, found = threshold(prob, classes, yk, MAX_WRONG_BY_FIELD.get(field, MAX_WRONG))
         print(f"{field:13s} confidence from {cut:.2f}: wrong when set {wrong:.3f}, stated values found {found:.3f}")
         final = model().fit(xk, yk)
         heads[field] = {"classes": final.classes_.tolist(), "confidence": cut, "weights": final.coef_.astype(np.float32), "bias": final.intercept_.tolist(),

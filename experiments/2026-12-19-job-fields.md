@@ -15,7 +15,7 @@ chosen on the held out folds so that at most 10 percent of the values it sets ar
 |---|---|---|---|---|
 | Contract | 72.5 % | 46.5 % | 67.2 % | 9.9 % |
 | Working time | 70.2 % | 6.9 % | 61.6 % | 9.9 % |
-| Level | 16.5 % | 14.4 % | 46.3 % | 9.9 % |
+| Level | 16.5 % | 14.4 % | 64.7 % | 14.8 % (own limit, see below) |
 | Workplace | 0 % (never read from text) | | 77.3 % | 9.9 % |
 | IT | 92.4 % | 7.6 % | 96.4 % | 3.6 % |
 | Job field (16) | | | 78.8 % | 9.7 % |
@@ -34,3 +34,8 @@ workplace 81.8 %, IT 96.4 %.
 
 **Next.** Experience years and pay in the text are numbers, a span tagger could raise the rules' recall (74 and 68
 percent found at 92 and 94 percent right).
+
+**Level at the rule's own error.** At 10 percent wrong the level head abstained on plain titles like "Senior HR
+Manager". The title rule it replaces was wrong 14.4 percent of the time, so level gets that limit (15 percent):
+it then finds 64.7 percent of stated levels against the rule's 16.5. The rule as a fallback behind the head added
+5 points found for 1.6 more wrong, so it is not kept. Release 202612192100.
