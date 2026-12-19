@@ -25,7 +25,7 @@ GATE_COUNTRY_ADS = 500
 
 ENCODER_FILES = ["model.int8.onnx", "tokenizer.json"]
 # Releases before the day rate model have no freelance.json, before the IT head no it.json, the API loads them without.
-OPTIONAL_FILES = ["freelance.json", "it.json", "fields.json", "fields.bin"]
+OPTIONAL_FILES = ["freelance.json", "it.json", "fields.json", "fields.bin", "paytext.json", "paytext.bin"]
 PAY_FILES = ["labels.f16.npy", "labels.json", "pca.json", "model.json", "levels.json", "calibration.json", "vectors.json", "meta.json"]
 
 
