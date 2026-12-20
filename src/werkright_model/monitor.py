@@ -16,11 +16,11 @@ import pandas as pd
 import psycopg
 
 QUERY = """
-select coalesce(countries[1], '') as country, first_seen, pay_yearly,
-       (pay_estimate->>'low')::float8 as low, (pay_estimate->>'mid')::float8 as mid, (pay_estimate->>'high')::float8 as high
-from job_raw
-where closed_at is null and pay_yearly is not null
-  and pay_estimate is not null and pay_estimate->>'model' = %s and pay_currency = pay_estimate->>'currency'
+select coalesce(j.countries[1], '') as country, j.first_seen, j.pay_yearly,
+       (m.pay_estimate->>'low')::float8 as low, (m.pay_estimate->>'mid')::float8 as mid, (m.pay_estimate->>'high')::float8 as high
+from job j join job_model m on m.job_id = j.id
+where j.closed_at is null and j.pay_yearly is not null
+  and m.version = %s and m.pay_estimate->>'period' = 'year' and j.pay_currency = j.estimate_currency
 """
 MIN_ADS = 30
 

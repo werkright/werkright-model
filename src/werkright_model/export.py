@@ -15,14 +15,15 @@ import psycopg
 JOBS = """
 copy (
   select j.id, j.source_id, s.kind as source_kind, j.title, j.company, coalesce(j.countries[1], '') as country,
-         j.freelance, j.data->>'contract' as contract, j.data->>'contract_from' as contract_from,
-         j.data->>'working_time' as working_time, j.data->>'seniority' as seniority,
-         (j.data->>'experience_years')::float8 as experience_years, j.data->'nuts'->>0 as nuts3,
-         j.data->>'workplace' as workplace, j.data->>'employment_type' as employment_type,
-         j.pay_yearly, j.pay_currency, j.data->'pay'->>'period' as pay_period, j.data->'pay'->>'inferred' as pay_inferred, j.data->'pay'->>'from' as pay_from,
-         j.posted_at, j.first_seen, coalesce(j.data->'locations'->>0, '') as location,
-         left(j.data->>'description', 3000) as description
-  from job_raw j left join source s on s.id = j.source_id
+         coalesce(r.data->>'contract' = 'freelance', false) as freelance, r.data->>'contract' as contract, r.data->>'contract_from' as contract_from,
+         r.data->>'working_time' as working_time, r.data->>'seniority' as seniority,
+         (r.data->>'experience_years')::float8 as experience_years, r.data->'nuts'->>0 as nuts3,
+         r.data->>'workplace' as workplace, r.data->>'employment_type' as employment_type,
+         (r.data->'pay'->>'yearly')::float8 as pay_yearly, r.data->'pay'->>'currency' as pay_currency, r.data->'pay'->>'period' as pay_period,
+         r.data->'pay'->>'inferred' as pay_inferred, r.data->'pay'->>'from' as pay_from,
+         j.posted_at, j.first_seen, coalesce(r.data->'locations'->>0, '') as location,
+         left(r.data->>'description', 3000) as description
+  from job j join job_record r on r.job_id = j.id left join source s on s.id = j.source_id
   where j.closed_at is null
 ) to stdout with csv header
 """
