@@ -8,7 +8,7 @@ This repository holds code only. The exported job ads, the trained weights, the 
 
 The design and the reasons behind it are in [docs/design.md](docs/design.md). In short, a pretrained multilingual text encoder is fine-tuned on our ads with stated pay, a model with nested groups (continent, country, region, occupation, company) sits on top of official wage levels, ranges are calibrated per country, and every release has to beat the previous one per country before it ships.
 
-Every experiment is written up in [experiments/](experiments/) with its question, setup, numbers and conclusion.
+Every experiment is written up in [docs/experiments/](docs/experiments/) with its question, setup, numbers and conclusion.
 
 ## Running it
 
