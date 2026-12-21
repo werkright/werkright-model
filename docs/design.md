@@ -12,7 +12,7 @@ in Germany, under 2 percent in Switzerland), so the model has to give sensible r
 
 One model for all markets, not one per country. Countries with little stated pay cannot carry a model of their own, in
 a shared one they learn from the others, and a new country is a data change rather than a new project. The split is by
-quantity instead of place: yearly salary for employees and the day rate for freelance projects are separate models.
+quantity instead of place, yearly salary for employees and the day rate for freelance projects are separate models.
 
 Country, NUTS 1 and 2, ISCO 1 to 3, contract, seniority, working time, workplace and the kind of source are categorical
 features. Random effects per group (GPBoost) were tried and dropped, the trees fell apart on unseen companies and the
@@ -20,7 +20,7 @@ fitted group variances were near zero once the title vector and the codes were i
 
 ## Levels from official statistics
 
-Official wage levels are features: the hourly wage of the job's NUTS 2 region (else NUTS 1, else country), of its
+Official wage levels are features, the hourly wage of the job's NUTS 2 region (else NUTS 1, else country), of its
 country and of its occupation group, from Eurostat's regional accounts and SES and, for the UK, ONS ASHE. They carry the
 level for countries and regions with few ads (experiments/2026-12-18-anchors.md, 2026-12-20-uk-ashe-anchors.md). Pay is
 compared in EUR at the release's fixed rates, the website converts for display at ECB rates.
@@ -39,7 +39,7 @@ experiments/2026-12-18-occupation-language.md).
 
 ## Heads in the release
 
-Next to the pay and day rate models a release carries small heads the API's estimate pass applies: contract, working
+Next to the pay and day rate models a release carries small heads the API's estimate pass applies. Contract, working
 time, level and workplace from hashed n-grams of title and text (fields), IT or not from the title vector (it), and pay
 read from the ad text where the job rules find none (pay text). Each abstains below a threshold set at the error of the
 rule it replaces.
