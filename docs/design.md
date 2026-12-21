@@ -31,6 +31,13 @@ The title goes through JobBERT v3, frozen and exported to int8 ONNX, the exact g
 numbers, and is matched to the nearest ESCO occupation for its ISCO code (in the market's language,
 experiments/2026-12-18-occupation-language.md).
 
+PCA 64 loses the exact job, so the model also gets the pay of the 20 nearest training titles (cosine on a PCA 256 of
+the title vector), their median, the median of the nearest 5, a similarity weighted mean, the best similarity and the
+median within the job's own country. The release ships those training vectors with their log pay, the API looks them
+up itself (experiments/2026-12-21-knn-title-pay.md). Training leaves out labels the job rules before version 17 read
+wrong (an employee hourly rate of 40 EUR or more, a monthly figure of 15,000 or more, ranges more than three times
+apart).
+
 - Pretrained bases beat training from scratch by 3 to 3.5 points and converge after fine-tuning
   (experiments/2026-12-17-base-comparison.md).
 - On titles alone fine-tuning adds nothing. The description adds 1.5 points median error
@@ -54,6 +61,6 @@ and the API's `model_quality`).
 
 ## Serving
 
-Training runs on the owner's GPU. The release (encoder graph, PCA, LightGBM trees, levels, calibration, heads) is
+Training runs on the owner's GPU. The release (encoder graph, PCA, nearest titles, LightGBM trees, levels, calibration, heads) is
 versioned in a private Hugging Face repository, the API's estimate worker loads it by tag, checks it reproduces the
 release's own `vectors.json` and stores the version with every estimate.

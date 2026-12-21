@@ -21,6 +21,7 @@ copy (
          r.data->>'workplace' as workplace, r.data->>'employment_type' as employment_type,
          (r.data->'pay'->>'yearly')::float8 as pay_yearly, r.data->'pay'->>'currency' as pay_currency, r.data->'pay'->>'period' as pay_period,
          r.data->'pay'->>'inferred' as pay_inferred, r.data->'pay'->>'from' as pay_from,
+         (r.data->'pay'->>'min')::float8 as pay_min, (r.data->'pay'->>'max')::float8 as pay_max,
          j.posted_at, j.first_seen, coalesce(r.data->'locations'->>0, '') as location,
          left(r.data->>'description', 3000) as description
   from job j join job_record r on r.job_id = j.id left join source s on s.id = j.source_id

@@ -43,7 +43,8 @@ def load(data: Path) -> pd.DataFrame:
     freelance = df.freelance.astype(str).str.lower().isin(["t", "true"])
     # Pay outside the euro area counts in euros at the release's fixed reference rate, the API converts back.
     rates = {"EUR": 1.0, **json.loads((data / "anchors.json").read_text()).get("fx", {})}
-    df["pay_yearly"] = df.pay_yearly * df.pay_currency.map(rates)
+    df["fx"] = df.pay_currency.map(rates)
+    df["pay_yearly"] = df.pay_yearly * df.fx
     df = df[df.pay_currency.isin(rates) & df.pay_yearly.between(YEARLY_MIN, YEARLY_MAX) & ~freelance]
     df = df[df.contract.isin(EMPLOYEE) | df.contract.isna()].copy()
     df = df.drop_duplicates(["title", "company", "pay_yearly"])
@@ -57,6 +58,14 @@ def load(data: Path) -> pd.DataFrame:
     for c in CATEGORIES:
         df[c] = df[c].fillna("").astype(str)
     return df.reset_index(drop=True)
+
+
+def wrong_label(df: pd.DataFrame) -> pd.Series:
+    """Pay the job rules before version 17 read wrong, kept out of training. These are an employee hourly rate of 40 EUR or more
+    (a day rate), a monthly figure of 15,000 or more, a range whose ends are more than three times apart."""
+    stated = df.pay_min.fillna(df.pay_max) * df.fx
+    bad = ((df.pay_period == "hour") & (stated >= 40)) | ((df.pay_period == "month") & (stated >= 15_000)) | (df.pay_max > 3 * df.pay_min)
+    return bad.fillna(False).astype(bool)
 
 
 def anchor_features(part: pd.DataFrame, anchors: dict) -> pd.DataFrame:

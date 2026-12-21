@@ -12,6 +12,7 @@ occupation codes and title vectors the model learns from are the ones production
   vectors.json                 inputs with the expected log pay, the Rust implementation must reproduce them
   freelance.json               the day rate model for freelance projects: booster, levels, ranges, test cases
   meta.json                    version, features, wage anchors (data/anchors.json), data size, evaluation numbers
+  knn_*                        the training titles the API looks up for the nearest titles' pay (heads.knn), meta `knn`
 """
 
 import argparse
@@ -26,6 +27,7 @@ from sklearn.decomposition import PCA
 
 from werkright_model.data import SEED, company_split
 from werkright_model.encoder import onnx_encode
+from werkright_model.heads import knn
 from werkright_model.heads.freelance import CATEGORIES as FREELANCE_CATEGORIES
 from werkright_model.heads.freelance import PARAMS as FREELANCE_PARAMS
 from werkright_model.heads.freelance import ROUNDS as FREELANCE_ROUNDS
@@ -38,6 +40,7 @@ from werkright_model.heads.paymodel import (
     calibrate,
     load,
     report,
+    wrong_label,
 )
 
 LABEL_LANGUAGES = ["de", "en"]
@@ -51,12 +54,15 @@ GATE_MIN_ADS = 30
 NUMERICS = ["experience_years", "similarity", "wage_region", "wage_country", "wage_occupation"]
 
 
-def features(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]], anchors: dict, categories: list[str] = CATEGORIES) -> pd.DataFrame:
-    """The feature frame in the exact column order the API builds: title numbers, then NUMERICS, then codes."""
+def features(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]], anchors: dict, categories: list[str] = CATEGORIES, near: pd.DataFrame | None = None) -> pd.DataFrame:
+    """The feature frame in the exact column order the API builds, title numbers, then NUMERICS, then the nearest
+    titles' pay (employees only), then codes."""
     x = pd.DataFrame(reduced, index=part.index, columns=[f"e{i}" for i in range(DIMS)])
     x["experience_years"] = part.experience_years.astype(float)
     x["similarity"] = part.similarity.astype(float)
     x = x.join(anchor_features(part, anchors))
+    if near is not None:
+        x = x.join(near)
     for c in categories:
         x[c] = pd.Categorical(part[c], categories=levels[c])
     return x
@@ -102,34 +108,52 @@ def main() -> None:
 
     df, emb = code(load(args.data))
 
-    # Evaluation on held out companies, then the release model on everything but the calibration slice.
+    # Evaluation on held out companies, then the release model on everything but the calibration slice. Wrong labels
+    # stay out of training and out of the nearest titles, test and calibration keep every ad.
     fit, cal, test = company_split(df)
+    print(f"{wrong_label(fit).sum() + wrong_label(test).sum()} training ads with a wrong label left out")
+    fit = fit[~wrong_label(fit)]
     pca = PCA(DIMS, random_state=SEED).fit(emb[fit.index])
     levels = {c: sorted(df[c].unique()) for c in CATEGORIES}
     reduce = lambda part: pca.transform(emb[part.index])
-    booster = lgb.train(PARAMS, lgb.Dataset(features(fit, reduce(fit), levels, anchors), fit.y), ROUNDS)
-    widths = calibrate(cal, booster.predict(features(cal, reduce(cal), levels, anchors)))
-    pred = booster.predict(features(test, reduce(test), levels, anchors))
+    ref = knn.Reference(emb[fit.index], fit)
+    near = lambda part: knn.frame(ref.features(emb[part.index], part.country), part.index)
+    fit_near = knn.frame(ref.out_of_fold(emb[fit.index], fit), fit.index)
+    booster = lgb.train(PARAMS, lgb.Dataset(features(fit, reduce(fit), levels, anchors, near=fit_near), fit.y), ROUNDS)
+    widths = calibrate(cal, booster.predict(features(cal, reduce(cal), levels, anchors, near=near(cal))))
+    pred = booster.predict(features(test, reduce(test), levels, anchors, near=near(test)))
     report("held out companies", test, pred, widths)
     real = test.pay_yearly.to_numpy()
     err = np.abs(np.exp(pred) - real) / real
     inside = np.abs(test.y.to_numpy() - pred) <= test.country.map(lambda c: widths.get(c, widths["*"])).to_numpy()
 
-    release = pd.concat([fit, test])
+    release = pd.concat([fit, test[~wrong_label(test)]])
     pca = PCA(DIMS, random_state=SEED).fit(emb[release.index])
     reduce = lambda part: pca.transform(emb[part.index])
-    booster = lgb.train(PARAMS, lgb.Dataset(features(release, reduce(release), levels, anchors), release.y), ROUNDS)
-    widths = calibrate(cal, booster.predict(features(cal, reduce(cal), levels, anchors)))
+    ref = knn.Reference(emb[release.index], release)
+    release_near = knn.frame(ref.out_of_fold(emb[release.index], release), release.index)
+    booster = lgb.train(PARAMS, lgb.Dataset(features(release, reduce(release), levels, anchors, near=release_near), release.y), ROUNDS)
+    widths = calibrate(cal, booster.predict(features(cal, reduce(cal), levels, anchors, near=near(cal))))
 
     (args.out / "pca.json").write_text(json.dumps({"mean": pca.mean_.tolist(), "components": pca.components_.tolist()}))
     (args.out / "model.json").write_text(json.dumps(booster.dump_model()))
     (args.out / "levels.json").write_text(json.dumps(levels))
     (args.out / "calibration.json").write_text(json.dumps(widths))
     sample = cal.sample(50, random_state=SEED)
-    sample_x = features(sample, reduce(sample), levels, anchors)
+    sample_near = near(sample)
+    sample_x = features(sample, reduce(sample), levels, anchors, near=sample_near)
+    number = lambda v: None if pd.isna(v) else (float(v) if not isinstance(v, str) else v)
     cases = [
-        {"title": t, "embedding": emb[i].tolist(), "features": [None if pd.isna(v) else (float(v) if not isinstance(v, str) else v) for v in sample_x.loc[i].tolist()], "codes": [int(sample_x[c].cat.codes.loc[i]) for c in CATEGORIES], "log_pay": float(p)}
-        for i, t, p in zip(sample.index, sample.clean, booster.predict(sample_x))
+        {
+            "title": t,
+            "country": country,
+            "embedding": emb[i].tolist(),
+            "features": [number(v) for v in sample_x.loc[i].tolist()],
+            "codes": [int(sample_x[c].cat.codes.loc[i]) for c in CATEGORIES],
+            "knn": [number(v) for v in sample_near.loc[i].tolist()],
+            "log_pay": float(p),
+        }
+        for i, t, country, p in zip(sample.index, sample.clean, sample.country, booster.predict(sample_x))
     ]
     (args.out / "vectors.json").write_text(json.dumps({"columns": list(sample_x.columns), "cases": cases}))
     # The day rate model for freelance projects, on the same title vectors and PCA, in freelance.json.
@@ -156,6 +180,7 @@ def main() -> None:
     ]
     freelance = {
         "target": "log day rate, EUR (GBP and CHF at anchors fx), freelance projects stated per hour or day",
+        "numerics": NUMERICS,
         "categories": fcats,
         "levels": flevels,
         "calibration": fwidths,
@@ -176,8 +201,9 @@ def main() -> None:
         "label_languages": LABEL_LANGUAGES,
         "dims": DIMS,
         "split": "company hash",
-        "numerics": NUMERICS,
+        "numerics": NUMERICS + knn.NAMES,
         "categories": CATEGORIES,
+        "knn": ref.write(args.out),
         "anchors": {"levels": anchors["levels"], "occupations": anchors["occupations"], "fx": anchors.get("fx", {})},
         "target": "log yearly gross pay, EUR (CHF and GBP at anchors fx), employees",
         "ads": len(df),
