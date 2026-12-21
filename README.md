@@ -1,6 +1,6 @@
 # werkright-model
 
-Training and evaluation code for the models behind [werkright](https://werkright.com): the pay estimate for job ads that state no pay, and later the contract type for ads that do not say whether a job is permanent, fixed term, freelance or something else.
+Training and evaluation code for the models behind [werkright](https://werkright.com): the pay estimate for job ads that state no pay (a yearly salary for employee jobs, a day rate for freelance projects), plus the release's heads that read contract, working time, level, workplace, IT and job field from the ad, and the model that reads pay from the ad text.
 
 This repository holds code only. The exported job ads, the trained weights, the calibration tables and the anchors built from our data are private. Exports live in `data/`, models in `artifacts/`, both are ignored by git. Released models are pushed to a private Hugging Face repository and loaded from there by the API.
 
@@ -25,11 +25,11 @@ uv run python -m werkright_model.anchors                                # offici
 uv run python -m werkright_model.train                                  # the release, artifacts/pay/
 HF_TOKEN=... uv run python -m werkright_model.release                   # gate against the live release, then the private Hugging Face repo, tagged by version
 DATABASE_URL=... uv run python -m werkright_model.monitor               # a live release against stated pay, per country
-uv run python -m werkright_model.freelance                              # day rate experiment for freelance projects (not shipped)
+uv run python -m werkright_model.freelance                              # day rate experiment, the shipped day rate model is trained by train into freelance.json
 uv run python -m werkright_model.contract                               # contract type from the ad text (not shipped)
 ```
 
-The API (werkright-api, `services/estimate`) loads a release by its tag, refuses it unless it reproduces the release's own `vectors.json`, and estimates every open employee job in the background.
+The estimate worker (werkright-api's `estimate` command, its own container werkright-estimate, code in `services/estimate`) loads a release by its tag, refuses it unless it reproduces the release's own `vectors.json`, and estimates every open job in the background.
 
 All scripts hold out whole companies for testing and report the median percent error, the share of ads within 15 percent of the stated pay and the mean absolute error, overall and per country.
 
