@@ -1,49 +1,59 @@
 # Design
 
-Decisions for the pay and contract type models, with the evidence behind them. Written 2026-12-17, updated as experiments land.
+What the released models are and why, with the evidence. Every experiment behind it is in [experiments/](experiments/).
 
 ## Scope
 
-werkright starts with IT jobs in Germany, Austria and Switzerland, then the whole EU, later other continents. Only about a quarter of our ads state pay, and the share differs hugely by country (around half in the UK and the Netherlands, 12 percent in Germany, under 2 percent in Switzerland). The model has to give sensible ranges where little pay is stated, and get better on its own as more ads come in.
+IT jobs in Germany, Austria and Switzerland plus the UK as the reference second market, all professions collected.
+Only about a quarter of the ads state pay, and the share differs hugely by country (around half in the UK, 12 percent
+in Germany, under 2 percent in Switzerland), so the model has to give sensible ranges where little pay is stated.
 
 ## One model, geography inside it
 
-There is one model for all markets, not one per country or region.
+One model for all markets, not one per country. Countries with little stated pay cannot carry a model of their own, in
+a shared one they learn from the others, and a new country is a data change rather than a new project. The split is by
+quantity instead of place: yearly salary for employees and the day rate for freelance projects are separate models.
 
-- Countries with little stated pay cannot carry a model of their own. In one shared model they learn from the others what a job is worth relative to its local level.
-- Expanding to a new country is a data change, not a new project. Its ads join the next training run and it gets its own levels in the hierarchy.
-- The hierarchy is continent, country, NUTS 1, NUTS 2, NUTS 3, with occupation and company as further groups. A small group borrows from its parent (partial pooling), an unseen one falls back to it.
-- Splits we would make are by quantity, not place: yearly salary for employees and day or hour rate for freelancers are different targets with separate models.
+Country, NUTS 1 and 2, ISCO 1 to 3, contract, seniority, working time, workplace and the kind of source are categorical
+features. Random effects per group (GPBoost) were tried and dropped, the trees fell apart on unseen companies and the
+fitted group variances were near zero once the title vector and the codes were in (experiments/2026-12-18-gpboost.md).
 
-Evidence. Tree boosting with grouped random effects (GPBoost, Sigrist, JMLR 2022) ranked best against plain LightGBM, CatBoost and neural nets with embeddings on high cardinality groups, with the gain growing as groups get smaller (arXiv 2307.02071). A published salary system used the same idea of cohorts borrowing from their parent cohort (arXiv 1703.09845).
+## Levels from official statistics
 
-## Levels come from official statistics, the model learns premiums
+Official wage levels are features: the hourly wage of the job's NUTS 2 region (else NUTS 1, else country), of its
+country and of its occupation group, from Eurostat's regional accounts and SES and, for the UK, ONS ASHE. They carry the
+level for countries and regions with few ads (experiments/2026-12-18-anchors.md, 2026-12-20-uk-ashe-anchors.md). Pay is
+compared in EUR at the release's fixed rates, the website converts for display at ECB rates.
 
-The target is log pay minus the log of an official anchor for the country and the occupation group (Eurostat SES in the EU, ILOSTAT elsewhere, BLS OEWS in the US), scaled by a regional wage index (Eurostat regional compensation by NUTS 2). The model learns what a specific job pays relative to that level, which transfers across countries far better than absolute amounts. Pay is kept nominal in local currency and indexed to a reference quarter. Purchasing power parities are a feature and a display option, people negotiate nominal pay.
+## Text
 
-## Text understanding: a pretrained encoder, fine-tuned
+The title goes through JobBERT v3, frozen and exported to int8 ONNX, the exact graph the API runs, then PCA to 64
+numbers, and is matched to the nearest ESCO occupation for its ISCO code (in the market's language,
+experiments/2026-12-18-occupation-language.md).
 
-A model has to turn a title and a description into numbers it can compute with. That needs language understanding, which a few ten thousand ads cannot teach.
+- Pretrained bases beat training from scratch by 3 to 3.5 points and converge after fine-tuning
+  (experiments/2026-12-17-base-comparison.md).
+- On titles alone fine-tuning adds nothing. The description adds 1.5 points median error
+  (experiments/2026-12-17-finetune.md), so descriptions in the encoder are the next text step, once their cost on the
+  server's CPU is known.
 
-- Training from scratch loses. Our own test: a small encoder with random weights trained on our titles was 3 to 3.5 points behind every pretrained base (experiments/2026-12-17-base-comparison.md). Research agrees, even 13 billion legal tokens from scratch lost to continuing a pretrained model.
-- After fine-tuning, pretrained bases converge (JobBERT v3, XLM-R and multilingual-e5 within half a point). The base is chosen for EU language coverage, licence and CPU speed, which points to mmBERT base or multilingual-e5.
-- The description matters more than the base. Adding it improved the median error by 1.5 points.
-- Continued pretraining on our own ads before fine-tuning is the next step. It helps most where labels are scarce, a German job ad model lifted contract type F1 from 76.7 to 84.8 with 1,589 labels, while a task with 50,000 labels barely moved.
+## Heads in the release
 
-## Contract type
-
-Three levels, safest first: the stated field mapped by rules, the source when a board only carries one kind of job, and a classifier head on the same encoder for the rest. Below a confidence threshold the answer stays unknown. Its probabilities feed the pay model, because the contract type decides which pay model applies.
+Next to the pay and day rate models a release carries small heads the API's estimate pass applies: contract, working
+time, level and workplace from hashed n-grams of title and text (fields), IT or not from the title vector (it), and pay
+read from the ad text where the job rules find none (pay text). Each abstains below a threshold set at the error of the
+rule it replaces.
 
 ## Evaluation and release
 
-Every model is measured the same way, always per country.
+Whole companies are held out by a hash of the company, so two releases are measured on the same employers, always per
+country. The 80 percent ranges are split conformal per country on a calibration slice, borrowed from all countries
+where a country has too few ads. A release is published only if its ranges cover 75 to 85 percent and no country gets
+worse beyond a tolerance against the live release. New ads with stated pay are a free rolling test set (`release.monitor`
+and the API's `model_quality`).
 
-- Whole companies held out, every encoder fitted inside the training part.
-- Leave one country out, to see how a new market would do.
-- Time forward, train up to one month and test the next.
+## Serving
 
-Ranges are conformal per country where a country has about 200 calibration ads, otherwise borrowed from its region. A new version ships only if no country gets worse beyond a tolerance. New ads with stated pay are a free rolling test set.
-
-## Serving and storage
-
-Training runs on rented GPUs. Encoders are exported to ONNX and run from Rust on the CPU, trees and group effects are lookups. Weights, calibration tables and anchors are versioned together in a private Hugging Face repository, and every estimate stores the version that produced it.
+Training runs on the owner's GPU. The release (encoder graph, PCA, LightGBM trees, levels, calibration, heads) is
+versioned in a private Hugging Face repository, the API's estimate worker loads it by tag, checks it reproduces the
+release's own `vectors.json` and stores the version with every estimate.
