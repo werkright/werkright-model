@@ -1,7 +1,7 @@
 """Downloads ESCO's occupations with their ISCO-08 unit group and every label in every language into
 data/esco.parquet, from the official ESCO API.
 
-uv run python -m werkright_model.esco
+uv run python -m werkright_model.sources.esco
 ESCO is published by the European Commission under CC BY 4.0 (Commission Decision 2011/833/EU), attribution
 "ESCO, European Commission" wherever its labels are shown.
 """

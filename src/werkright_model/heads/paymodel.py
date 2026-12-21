@@ -1,6 +1,6 @@
 """The yearly pay model for employees, evaluated three ways and per country.
 
-uv run --no-sync python -m werkright_model.paymodel [--model lightgbm|gpboost]
+uv run --no-sync python -m werkright_model.heads.paymodel [--model lightgbm|gpboost]
 
 Target is log yearly pay in EUR, stated CHF and GBP pay converted at the release's fixed ECB rate (anchors.json fx). Features are the title embedding (frozen job title encoder, PCA), the occupation
 code at one to three digits, country and NUTS regions, contract kind, seniority, working time, workplace, source
@@ -20,11 +20,11 @@ from pathlib import Path
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
-from sentence_transformers import SentenceTransformer
 from sklearn.decomposition import PCA
 
 from werkright_model.data import SEED, company_split
-from werkright_model.occupation import clean
+from werkright_model.encoder import embed
+from werkright_model.heads.occupation import clean
 
 os.environ.setdefault("USE_HUB_KERNELS", "NO")
 YEARLY_MIN, YEARLY_MAX = 8_000, 400_000
@@ -57,35 +57,6 @@ def load(data: Path) -> pd.DataFrame:
     for c in CATEGORIES:
         df[c] = df[c].fillna("").astype(str)
     return df.reset_index(drop=True)
-
-
-def onnx_encode(path: Path, texts: list[str]) -> np.ndarray:
-    """The exported encoder exactly as the API runs it, so training sees the same vectors as production."""
-    import onnxruntime as ort
-    from transformers import AutoTokenizer
-
-    tok = AutoTokenizer.from_pretrained(path.parent)
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
-    # One title per run: the int8 graph quantizes activations with one scale per batch, so a title's vector would
-    # depend on its batch mates and their padding. Alone it is the same in training and in the API.
-    out = []
-    for text in texts:
-        e = tok([text], truncation=True, max_length=64, return_tensors="np")
-        out.append(session.run(None, {"input_ids": e["input_ids"].astype(np.int64), "attention_mask": e["attention_mask"].astype(np.int64)})[0])
-    return np.concatenate(out)
-
-
-def embed(df: pd.DataFrame, encoder: str, onnx: Path | None = None) -> np.ndarray:
-    titles = df.clean.drop_duplicates()
-    if onnx:
-        vectors = onnx_encode(onnx, titles.tolist())
-    else:
-        model = SentenceTransformer(encoder, device="cuda" if __import__("torch").cuda.is_available() else "cpu")
-        vectors = model.encode(titles.tolist(), batch_size=512, normalize_embeddings=True, show_progress_bar=False)
-    lookup = dict(zip(titles, range(len(titles))))
-    return vectors[df.clean.map(lookup).to_numpy(dtype=int)]
 
 
 def anchor_features(part: pd.DataFrame, anchors: dict) -> pd.DataFrame:

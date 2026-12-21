@@ -1,6 +1,6 @@
 """Exports every open job with the fields the models train on into data/jobs.parquet.
 
-DATABASE_URL=postgres://... uv run python -m werkright_model.export
+DATABASE_URL=postgres://... uv run python -m werkright_model.sources.export
 The production database is reached through an SSH tunnel, the export never leaves the machine it runs on.
 """
 

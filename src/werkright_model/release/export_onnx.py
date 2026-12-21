@@ -1,7 +1,7 @@
 """Exports the job title encoder to ONNX for the Rust API: transformer, mean pooling, JobBERT's anchor projection
 (linear 768 to 1024 with tanh) and L2 normalization in one graph, plus a dynamic int8 copy for CPUs without VNNI.
 
-uv run --no-sync python -m werkright_model.export_onnx [--out artifacts/encoder]
+uv run --no-sync python -m werkright_model.release.export_onnx [--out artifacts/encoder]
 Both graphs are checked against sentence-transformers on real titles before they are written.
 """
 
@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 
-import numpy as np
 import onnxruntime as ort
 import torch
 from onnxruntime.quantization import QuantType, quantize_dynamic

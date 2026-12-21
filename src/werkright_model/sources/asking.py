@@ -1,6 +1,6 @@
 """Freelancers' asking day rates per country and occupation, an anchor for the day rate model, from data/profile-rates.ndjson.
 
-uv run --no-sync python -m werkright_model.asking [--min 15]
+uv run --no-sync python -m werkright_model.sources.asking [--min 15]
 
 The rows (job title, country, stated hourly rate, currency, experience bracket, nothing that names a person) come from
 public freelancer profiles collected by the private werkright-sites tools. Each title is coded to an ISCO group the
@@ -17,8 +17,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from werkright_model.occupation import clean, label_language
-from werkright_model.paymodel import onnx_encode
+from werkright_model.encoder import onnx_encode
+from werkright_model.heads.occupation import clean, label_language
 
 HOURS = 8
 RATE_MIN, RATE_MAX = 20, 400

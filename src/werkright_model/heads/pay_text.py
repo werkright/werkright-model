@@ -2,7 +2,7 @@
 a logistic regression on the text around it says whether it is this job's pay, a second one its period when no period
 word follows the amount. Written as paytext.json and paytext.bin into a release for the API's estimate pass.
 
-uv run --no-sync python -m werkright_model.pay_text --labels <dir> [--out artifacts/pay]
+uv run --no-sync python -m werkright_model.heads.pay_text --labels <dir> [--out artifacts/pay]
 
 The labels hold the ads (sample*.jsonl) and the pay each states (labels*/: min, max, currency, period, the words).
 The features are reproduced in the API (estimate/pay_text.rs) and checked there against the release's cases.
@@ -18,9 +18,8 @@ from pathlib import Path
 import numpy as np
 from scipy.sparse import csr_matrix
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import GroupKFold
 
-from werkright_model.fields import fnv
+from werkright_model.heads.fields import WORD, fnv
 
 BUCKETS = 1 << 16
 C = 4.0
@@ -31,7 +30,6 @@ PERIODS = ["hour", "day", "month", "year"]
 CUR = r"(?:€|EUR|Euro|£|GBP|CHF|Fr\.|\$|USD)"
 NUM = r"\d{1,3}(?:[.,'’‘\u00a0 ]\d{3})+(?:[.,]\d{2}|[.,]-{1,2})?|\d{2,6}(?:[.,]\d{1,2}|[.,]-{1,2})?(?:\s?[kK]\b)?"
 AMOUNT = re.compile(rf"(?P<c1>{CUR})\s?(?P<n1>{NUM})|(?P<n2>{NUM})\s?(?P<c2>{CUR})")
-WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 def value(raw: str) -> float | None:

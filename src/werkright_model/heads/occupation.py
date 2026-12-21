@@ -1,7 +1,7 @@
 """Codes every job title to an ESCO occupation and its ISCO-08 unit group by the nearest ESCO label in a job
 title encoder, and writes data/occupations.parquet (job id, ESCO uri, ISCO code, similarity).
 
-uv run --no-sync python -m werkright_model.occupation [--encoder TechWolf/JobBERT-v3]
+uv run --no-sync python -m werkright_model.heads.occupation [--encoder TechWolf/JobBERT-v3]
 Coding from ad text is noisy at four digits (about 72 to 74 percent in published work), so models use the code as
 a feature and group it at two or three digits, never as truth.
 """

@@ -13,20 +13,27 @@ Every experiment is written up in [experiments/](experiments/) with its question
 ## Running it
 
 ```bash
-uv sync
-DATABASE_URL=postgres://... uv run python -m werkright_model.export     # ads with stated pay into data/
-uv run python -m werkright_model.baselines                              # medians, TF-IDF, frozen encoder + LightGBM
-uv run python -m werkright_model.finetune --base TechWolf/JobBERT-v3 --text
-uv run python -m werkright_model.esco                                   # ESCO occupations, all languages, into data/
-uv run python -m werkright_model.occupation                             # title to ESCO and ISCO for every job
-uv run python -m werkright_model.paymodel                               # the pay model, three evaluations per country
-uv run python -m werkright_model.export_onnx                            # title encoder to ONNX, fp32 and int8, checked
-uv run python -m werkright_model.anchors                                # official wage levels per country and region, data/anchors.json
-uv run python -m werkright_model.train                                  # the release, artifacts/pay/
-HF_TOKEN=... uv run python -m werkright_model.release                   # gate against the live release, then the private Hugging Face repo, tagged by version
-DATABASE_URL=... uv run python -m werkright_model.monitor               # a live release against stated pay, per country
-uv run python -m werkright_model.freelance                              # day rate experiment, the shipped day rate model is trained by train into freelance.json
-uv run python -m werkright_model.contract                               # contract type from the ad text (not shipped)
+uv sync    # once, then always --no-sync: a sync replaces the CUDA 12.6 torch build below
+
+# sources, into data/
+DATABASE_URL=postgres://... uv run --no-sync python -m werkright_model.sources.export   # every open job with its training fields
+uv run --no-sync python -m werkright_model.sources.esco                                 # ESCO occupations in every language
+uv run --no-sync python -m werkright_model.sources.anchors                              # official wage levels per country and region
+uv run --no-sync python -m werkright_model.sources.asking                               # freelancers' asking day rates
+
+# heads, each evaluated on held out companies, the shipped ones write into artifacts/pay/
+uv run --no-sync python -m werkright_model.heads.occupation          # title to ESCO and ISCO for every job
+uv run --no-sync python -m werkright_model.heads.paymodel            # the pay model, three evaluations per country
+uv run --no-sync python -m werkright_model.heads.freelance           # the day rate model (release.train ships it)
+uv run --no-sync python -m werkright_model.heads.fields --labels <dir>   # contract, working time, level, workplace
+uv run --no-sync python -m werkright_model.heads.it --labels <tsv>       # IT or not, from the title vector
+uv run --no-sync python -m werkright_model.heads.pay_text --labels <dir> # pay read from the ad text
+
+# release
+uv run --no-sync python -m werkright_model.release.export_onnx       # title encoder to ONNX, fp32 and int8, checked
+uv run --no-sync python -m werkright_model.release.train             # the release, artifacts/pay/
+HF_TOKEN=... uv run --no-sync python -m werkright_model.release.publish      # gate against the live release, then the private repo, tagged by version
+DATABASE_URL=... uv run --no-sync python -m werkright_model.release.monitor  # a live release against stated pay, per country
 ```
 
 The estimate worker (werkright-api's `estimate` command, its own container werkright-estimate, code in `services/estimate`) loads a release by its tag, refuses it unless it reproduces the release's own `vectors.json`, and estimates every open job in the background.

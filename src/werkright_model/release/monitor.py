@@ -1,6 +1,6 @@
 """How a live release does on jobs that state their pay, per country, from the estimates the API stored.
 
-DATABASE_URL=postgres://... uv run --no-sync python -m werkright_model.monitor [--model 202612180443] [--since 2026-12-18T04:43]
+DATABASE_URL=postgres://... uv run --no-sync python -m werkright_model.release.monitor [--model 202612180443] [--since 2026-12-18T04:43]
 
 The API estimates every open employee job, also the ones that state pay, so their stated yearly pay checks the
 estimate. Jobs first seen after the release was trained were never in its training data, those are the honest

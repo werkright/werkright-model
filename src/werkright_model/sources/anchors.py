@@ -1,6 +1,6 @@
 """Official wage levels per country and NUTS 2 region, from Eurostat's regional accounts, into data/anchors.json.
 
-uv run --no-sync python -m werkright_model.anchors
+uv run --no-sync python -m werkright_model.sources.anchors
 
 The level is compensation of employees (nama_10r_2coe, million EUR) over the hours they worked (nama_10r_2emhrw,
 thousand hours, employees only), all industries, the latest year a region has both, times its country's share of

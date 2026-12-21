@@ -2,7 +2,7 @@
 hashed word and character n-grams of title and description plus the production title vector. Written as fields.json
 and fields.bin into a release for the API's estimate pass, which replaces the word lists of the job rules.
 
-uv run --no-sync python -m werkright_model.fields --labels <dir> [--out artifacts/pay]
+uv run --no-sync python -m werkright_model.heads.fields --labels <dir> [--out artifacts/pay]
 
 The labels (one JSON object per ad: id and the fields, IT and the rest as the labelling guide defines them) and the
 ads they belong to (sample*.jsonl: id, title, employment_type, description) stay outside this repo. Each head says
@@ -22,8 +22,8 @@ from scipy.sparse import csr_matrix, hstack
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold
 
-from werkright_model.occupation import clean
-from werkright_model.paymodel import onnx_encode
+from werkright_model.encoder import onnx_encode
+from werkright_model.heads.occupation import clean
 
 BUCKETS = 1 << 18
 TITLE_WEIGHT = 0.5

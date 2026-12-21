@@ -1,7 +1,7 @@
 """Whether a job is an IT job, from its title vector: a logistic regression on the production encoder's title
 embedding, written as it.json into a release for the API's estimate pass.
 
-uv run --no-sync python -m werkright_model.it --labels <labels.tsv> [--out artifacts/pay]
+uv run --no-sync python -m werkright_model.heads.it --labels <labels.tsv> [--out artifacts/pay]
 
 The labels (columns title and label, IT, NO or BORDER) are titles from our ads judged by hand and by agents given one
 written definition. They stay outside this repo like every export. The occupation codes are no IT filter: on these
@@ -17,8 +17,8 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold
 
-from werkright_model.occupation import clean
-from werkright_model.paymodel import onnx_encode
+from werkright_model.encoder import onnx_encode
+from werkright_model.heads.occupation import clean
 
 C = 2.0
 # The cut where precision and recall on titles never seen balance near 0.93, see experiments/2026-12-19-it-jobs.md.

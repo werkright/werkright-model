@@ -1,6 +1,6 @@
 """Trains the released pay model and writes everything the API needs to run it, to artifacts/pay/.
 
-uv run --no-sync python -m werkright_model.train [--encoder-dir artifacts/encoder]
+uv run --no-sync python -m werkright_model.release.train [--encoder-dir artifacts/encoder]
 
 Everything goes through the exported int8 encoder (artifacts/encoder/model.int8.onnx) the API runs, so the
 occupation codes and title vectors the model learns from are the ones production computes:
@@ -25,12 +25,20 @@ import pandas as pd
 from sklearn.decomposition import PCA
 
 from werkright_model.data import SEED, company_split
-from werkright_model.freelance import CATEGORIES as FREELANCE_CATEGORIES
-from werkright_model.freelance import PARAMS as FREELANCE_PARAMS
-from werkright_model.freelance import ROUNDS as FREELANCE_ROUNDS
-from werkright_model.freelance import load as load_freelance
-from werkright_model.occupation import label_language
-from werkright_model.paymodel import CATEGORIES, DIMS, anchor_features, calibrate, load, onnx_encode, report
+from werkright_model.encoder import onnx_encode
+from werkright_model.heads.freelance import CATEGORIES as FREELANCE_CATEGORIES
+from werkright_model.heads.freelance import PARAMS as FREELANCE_PARAMS
+from werkright_model.heads.freelance import ROUNDS as FREELANCE_ROUNDS
+from werkright_model.heads.freelance import load as load_freelance
+from werkright_model.heads.occupation import label_language
+from werkright_model.heads.paymodel import (
+    CATEGORIES,
+    DIMS,
+    anchor_features,
+    calibrate,
+    load,
+    report,
+)
 
 LABEL_LANGUAGES = ["de", "en"]
 PARAMS = dict(objective="regression_l1", learning_rate=0.05, num_leaves=63, min_data_in_leaf=20, feature_fraction=0.6, verbose=-1, seed=SEED)
@@ -75,7 +83,7 @@ def main() -> None:
 
     def code(df: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray]:
         """Title vectors through the production encoder and the occupation as the API codes it: each job against the
-        labels of its market's language only (werkright_model.occupation, label_language)."""
+        labels of its market's language only (werkright_model.heads.occupation, label_language)."""
         df = df.drop(columns=["isco", "similarity"]).reset_index(drop=True)
         titles = df.clean.drop_duplicates()
         vectors = onnx_encode(onnx, titles.tolist())

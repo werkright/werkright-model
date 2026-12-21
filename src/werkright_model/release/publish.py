@@ -1,7 +1,7 @@
 """Publishes a trained release to the private Hugging Face model repo and tags it with its version, the name the API
 loads through WR_MODEL_REVISION.
 
-HF_TOKEN=... uv run --no-sync python -m werkright_model.release [--repo werkright/pay-model] [--force "reason"]
+HF_TOKEN=... uv run --no-sync python -m werkright_model.release.publish [--repo werkright/pay-model] [--force "reason"]
 The gate compares the new release with the newest tagged one: its 80 percent band must cover 75 to 85 percent of
 held out ads, its median error may not be worse by more than half a point overall or by more than one point in a
 country both releases measured on at least 500 ads. Both must hold out the same companies (meta `split`). `--force` publishes anyway and writes the reason into the commit.

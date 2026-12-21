@@ -1,6 +1,6 @@
 """The day rate model for freelance projects, evaluated on held out companies.
 
-uv run --no-sync python -m werkright_model.freelance [--onnx artifacts/encoder/model.int8.onnx]
+uv run --no-sync python -m werkright_model.heads.freelance [--onnx artifacts/encoder/model.int8.onnx]
 
 The crawler stores a freelancer's stated rate as `pay_yearly`, the rate over FREELANCE_DAYS billable days of
 FREELANCE_DAY_HOURS hours (werkright-core pay.rs), so the day rate is `pay_yearly / FREELANCE_DAYS` whatever period
@@ -21,8 +21,9 @@ import pandas as pd
 from sklearn.decomposition import PCA
 
 from werkright_model.data import SEED, company_split
-from werkright_model.occupation import clean
-from werkright_model.paymodel import COVERAGE, DIMS, embed
+from werkright_model.encoder import embed
+from werkright_model.heads.occupation import clean
+from werkright_model.heads.paymodel import COVERAGE, DIMS
 
 FREELANCE_DAYS = 200.0
 DAY_MIN, DAY_MAX = 120, 2_500
