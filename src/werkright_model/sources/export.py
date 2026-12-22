@@ -1,17 +1,21 @@
-"""Exports every open job with the fields the models train on into data/jobs.parquet.
+"""Exports the ads with stated pay, open and closed, with the fields the models train on into data/jobs.parquet.
 
 DATABASE_URL=postgres://... uv run python -m werkright_model.sources.export
-The production database is reached through an SSH tunnel, the export never leaves the machine it runs on.
+The production database is reached through an SSH tunnel, the export never leaves the machine it runs on. It reads
+SLICE job ids at a time with a pause, the records of all jobs at once would keep the disk busy for the website. Copies
+of another ad (`dup_of`) are left out.
 """
 
 import argparse
 import io
 import os
+import time
 from pathlib import Path
 
 import pandas as pd
 import psycopg
 
+SLICE, PAUSE = 10_000, 3
 JOBS = """
 copy (
   select j.id, j.source_id, s.kind as source_kind, j.title, j.company, coalesce(j.countries[1], '') as country,
@@ -22,10 +26,10 @@ copy (
          (r.data->'pay'->>'yearly')::float8 as pay_yearly, r.data->'pay'->>'currency' as pay_currency, r.data->'pay'->>'period' as pay_period,
          r.data->'pay'->>'inferred' as pay_inferred, r.data->'pay'->>'from' as pay_from,
          (r.data->'pay'->>'min')::float8 as pay_min, (r.data->'pay'->>'max')::float8 as pay_max,
-         j.posted_at, j.first_seen, coalesce(r.data->'locations'->>0, '') as location,
+         j.posted_at, j.first_seen, j.closed_at, coalesce(r.data->'locations'->>0, '') as location,
          left(r.data->>'description', 3000) as description
   from job j join job_record r on r.job_id = j.id left join source s on s.id = j.source_id
-  where j.closed_at is null
+  where j.id >= %s and j.id < %s and j.pay_yearly is not null and j.dup_of is null
 ) to stdout with csv header
 """
 
@@ -35,13 +39,18 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("data"))
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    buf = io.BytesIO()
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn, conn.cursor() as cur:
-        with cur.copy(JOBS) as copy:
-            for chunk in copy:
-                buf.write(chunk)
-    buf.seek(0)
-    df = pd.read_csv(buf, keep_default_na=False, na_values=[""], low_memory=False)
+    parts = []
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn, conn.cursor() as cur:
+        last = cur.execute("select max(id) from job").fetchone()[0]
+        for first in range(0, last + 1, SLICE):
+            buf = io.BytesIO()
+            with cur.copy(JOBS, (first, first + SLICE)) as copy:
+                for chunk in copy:
+                    buf.write(chunk)
+            buf.seek(0)
+            parts.append(pd.read_csv(buf, keep_default_na=False, na_values=[""], low_memory=False))
+            time.sleep(PAUSE)
+    df = pd.concat([p for p in parts if len(p)], ignore_index=True)
     path = args.out / "jobs.parquet"
     df.to_parquet(path, index=False)
     print(path, len(df), "jobs", path.stat().st_size // (1 << 20), "MB")

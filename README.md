@@ -6,7 +6,7 @@ This repository holds code only. The exported job ads, the trained weights, the 
 
 ## How it works
 
-The design and the reasons behind it are in [docs/design.md](docs/design.md). In short, a pretrained multilingual text encoder is fine-tuned on our ads with stated pay, a model with nested groups (continent, country, region, occupation, company) sits on top of official wage levels, ranges are calibrated per country, and every release has to beat the previous one per country before it ships.
+The design and the reasons behind it are in [docs/design.md](docs/design.md). In short, small neural nets read the words of an ad next to its codes, its region's official wage levels and a job title vector, and give a probability for each of 256 pay buckets. Ranges are calibrated per country, and a release that is worse than the previous one does not ship.
 
 Every experiment is written up in [docs/experiments/](docs/experiments/) with its question, setup, numbers and conclusion.
 
@@ -16,16 +16,14 @@ Every experiment is written up in [docs/experiments/](docs/experiments/) with it
 uv sync    # once, then always --no-sync: a sync replaces the CUDA 12.6 torch build below
 
 # sources, into data/
-DATABASE_URL=postgres://... uv run --no-sync python -m werkright_model.sources.export   # every open job with its training fields
+DATABASE_URL=postgres://... uv run --no-sync python -m werkright_model.sources.export   # ads with stated pay, open and closed
 uv run --no-sync python -m werkright_model.sources.esco                                 # ESCO occupations in every language
 uv run --no-sync python -m werkright_model.sources.anchors                              # official wage levels per country and region
 uv run --no-sync python -m werkright_model.sources.asking                               # freelancers' asking day rates
 
 # heads, each evaluated on held out companies, the shipped ones write into artifacts/pay/
 uv run --no-sync python -m werkright_model.heads.occupation          # title to ESCO and ISCO for every job
-uv run --no-sync python -m werkright_model.heads.paymodel            # the pay model, three evaluations per country
-# heads/knn.py (pay of the nearest training titles) and heads/word_net.py (a small net over the ad's words) have no run
-# of their own, release.train builds and measures them with the pay model
+# heads/word_net.py (the yearly pay model) has no run of its own, release.train trains and measures it
 uv run --no-sync python -m werkright_model.heads.freelance           # the day rate model (release.train ships it)
 uv run --no-sync python -m werkright_model.heads.fields --labels <dir>   # contract, working time, level, workplace
 uv run --no-sync python -m werkright_model.heads.it --labels <tsv>       # IT or not, from the title vector

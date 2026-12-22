@@ -27,24 +27,23 @@ compared in EUR at the release's fixed rates, the website converts for display a
 
 ## Text
 
-The title goes through JobBERT v3, frozen and exported to int8 ONNX, the exact graph the API runs, then PCA to 64
-numbers, and is matched to the nearest ESCO occupation for its ISCO code (in the market's language,
-experiments/2026-12-18-occupation-language.md).
+The title goes through JobBERT v3, frozen and exported to int8 ONNX, the exact graph the API runs, and is matched to the
+nearest ESCO occupation for its ISCO code (in the market's language, experiments/2026-12-18-occupation-language.md).
 
-PCA 64 loses the exact job, so the model also gets the pay of the 20 nearest training titles (cosine on a PCA 256 of
-the title vector), their median, the median of the nearest 5, a similarity weighted mean, the best similarity and the
-median within the job's own country. The release ships those training vectors with their log pay, the API looks them
-up itself (experiments/2026-12-21-knn-title-pay.md). Training leaves out labels the job rules before version 17 read
-wrong (an employee hourly rate of 40 EUR or more, a monthly figure of 15,000 or more, ranges more than three times
-apart).
+Yearly pay comes from small neural nets over the words of title and description next to the codes, the wage levels and
+the title vector. A net sums a row of 128 numbers per n-gram, the n-grams' hashes are the keys, then one layer of 128.
+Text around every number and currency sign is cut out in training and in the API, so neither reads the pay from the ad.
+The output is a probability for each of 256 pay buckets 1.5 percent apart. Three nets place them around the median pay of
+the ad's country, three use the same buckets everywhere, and the six distributions are averaged. The estimate is the
+middle of the densest neighbouring buckets, the range comes from the same distribution, so it is narrow where the ad is
+clear. This replaced LightGBM on a PCA of the title vector, the pay of the nearest titles and a net with one output,
+median error 10.9 to 10.0 percent on employers never seen and 8.2 to 6.5 on known ones
+(experiments/2026-12-22-pay-buckets.md, before it 2026-12-21-word-net.md and 2026-12-21-knn-title-pay.md).
 
-The description is read by the word net, a small neural net over the words of title and description next to the codes,
-the wage levels and the title vector. It sums a row of 128 numbers per n-gram, 131,823 n-grams with their hashes as
-keys, then one layer of 128. Text around every number and currency sign is cut out in training and in the API, so
-neither reads the pay from the ad. The estimate is the plain mean of the trees' and the net's log pay, and the ranges
-are calibrated on that mean. It takes the held out median error from 12.34 to 11.49 percent and from 10.3 to 8.7 on
-employers with other ads in training, for 56 MB in the release and well under a millisecond a job
-(experiments/2026-12-21-word-net.md). The day rate model does not use it.
+The day rate model for freelance projects stays LightGBM, on 64 principal components of the title vector.
+
+Training leaves out pay a source states wrong (a monthly figure of 15,000 or more, ranges more than three times apart)
+and ads that name only an upper end.
 
 - Pretrained bases beat training from scratch by 3 to 3.5 points and converge after fine-tuning
   (experiments/2026-12-17-base-comparison.md).
@@ -61,13 +60,13 @@ rule it replaces.
 ## Evaluation and release
 
 Whole companies are held out by a hash of the company, so two releases are measured on the same employers, always per
-country. The 80 percent ranges are split conformal per country on a calibration slice, borrowed from all countries
-where a country has too few ads. A release is published only if its ranges cover 75 to 85 percent and no country gets
+country. The ranges are stretched per country until they hold 80 percent of a calibration slice (split conformal),
+borrowed from all countries where a country has too few ads. A release is published only if its ranges cover 75 to 85 percent and no country gets
 worse beyond a tolerance against the live release. New ads with stated pay are a free rolling test set (`release.monitor`
 and the API's `model_quality`).
 
 ## Serving
 
-Training runs on the owner's GPU. The release (encoder graph, PCA, nearest titles, LightGBM trees, word net, levels, calibration, heads) is
+Training runs on the owner's GPU. The release (encoder graph, nets, day rate model, heads) is
 versioned in a private Hugging Face repository, the API's estimate worker loads it by tag, checks it reproduces the
 release's own `vectors.json` and stores the version with every estimate.

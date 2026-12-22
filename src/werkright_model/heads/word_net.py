@@ -1,18 +1,25 @@
-"""The word net, a small neural net over the words of an ad's title and description that predicts log yearly pay next
-to the LightGBM trees. A release averages its answer with theirs, the API runs it in Rust.
+"""The pay model for employees, a small neural net over the words of an ad's title and description. The API runs it in
+Rust.
+
+It does not predict one number but a probability for each of BUCKETS pay buckets, STEP apart in log pay. That beat one
+number by a full point of median error (docs/experiments/2026-12-22-pay-buckets.md) and gives every ad its own range.
+Half of the nets place their buckets around the median pay of the ad's country, so a country with few ads does not have
+to teach a shifted distribution, the other half use the same buckets everywhere. All of them are added up on one grid.
+The estimate is the mean of the WINDOW_BUCKETS neighbouring buckets that hold the most probability, the range goes from the 10 to
+the 90 percent quantile, stretched per country until it holds 80 percent of held out ads (`Ranges`).
 
 Inputs are the title's words, word pairs and character 3 to 5 grams and the description's words and word pairs, plus one
 row per value of the pay model's categories. An n-gram has a row when at least MIN_ADS training ads hold it, the
 release ships its FNV hash as the key. Hashing every n-gram into a fixed number of rows instead cost 0.4 points, the
 rare ones drown the others. Each of the three n-gram groups counts as (1 + ln count) * idf at unit length. Next to
 them go the wage levels, the asked years of experience and the title vector. The rows sum to HIDDEN numbers, then a
-layer of LAYER and the output. SEEDS nets are trained and averaged.
+layer of LAYER and the output. SEEDS nets are trained for each of the two placements.
 
 Pay must not be read from the text, so `cut` takes out WINDOW characters around every digit and currency sign and the
 title loses its digits. The API does the same before it reads the words.
 
-Files are net.json (sizes, scaling, category offsets, blend), net_keys.u64 (the n-grams' hashes in row order),
-net_rows.i8 (the rows of all seeds, one byte a weight) and net.f32 (idf, the byte weights' scales, the layers).
+Files are net.json (sizes, scaling, category values, buckets, ranges), net_keys.u64 (the n-grams' hashes in row order),
+net_rows.i8 (the rows of all nets, one byte a weight) and net.f32 (idf, the byte weights' scales, the layers).
 """
 
 import json
@@ -28,11 +35,18 @@ import torch
 from scipy.sparse import csr_matrix
 
 from werkright_model.heads.fields import WORD, fnv
+from werkright_model.heads.paymodel import CATEGORIES, per_country
 
 HIDDEN, LAYER, SEEDS = 128, 128, 3
 TEXT_CHARS, WINDOW = 3000, 80
 MIN_ADS, MIN_CODE_ADS = 30, 5
-MAX_EPOCHS = 8
+EPOCHS = 4
+# The grid covers 3,000 to 1.2 million euros a year, a net's buckets a factor of 6.8 to both sides of its middle.
+STEP, START, GRID, BUCKETS = 0.015, 8.0, 400, 256
+SPREAD, WINDOW_BUCKETS = 2, 13
+# A country's median pay counts with its ads, the median of all ads with this many.
+COUNTRY_PRIOR = 20
+LOW, HIGH = 0.1, 0.9
 WORKERS = 8
 GROUPS = 3
 DENSE = ["wage_region", "wage_country", "wage_occupation"]
@@ -108,13 +122,44 @@ class Layers(torch.nn.Module):
         torch.nn.init.normal_(self.rows.weight, 0, 0.05)
         self.dense = torch.nn.Linear(dense, HIDDEN)
         self.layer = torch.nn.Linear(HIDDEN, LAYER)
-        self.out = torch.nn.Linear(LAYER, 1)
+        self.out = torch.nn.Linear(LAYER, BUCKETS)
 
     def forward(self, bag: tuple[torch.Tensor, torch.Tensor, torch.Tensor], dense: torch.Tensor) -> torch.Tensor:
         drop = torch.nn.functional.dropout
         x = self.rows(bag[0], bag[1], per_sample_weights=bag[2]) + self.dense(dense)
         x = self.layer(drop(torch.relu(x), 0.3, self.training))
-        return self.out(drop(torch.relu(x), 0.2, self.training)).squeeze(1)
+        return self.out(drop(torch.relu(x), 0.2, self.training))
+
+
+def middle(p: np.ndarray) -> np.ndarray:
+    """Log pay in the middle of the densest WINDOW_BUCKETS neighbouring buckets, weighted by their probability."""
+    total = np.cumsum(np.pad(p, ((0, 0), (1, 0))), axis=1)
+    first = (total[:, WINDOW_BUCKETS:] - total[:, :-WINDOW_BUCKETS]).argmax(axis=1)
+    at = first[:, None] + np.arange(WINDOW_BUCKETS)
+    held = np.take_along_axis(p, at, axis=1)
+    return (held * (START + (at + 0.5) * STEP)).sum(axis=1) / held.sum(axis=1)
+
+
+def quantile(p: np.ndarray, q: float) -> np.ndarray:
+    """Log pay below which the share q of the probability lies."""
+    total = np.cumsum(p, axis=1)
+    at = np.minimum((total < q).sum(axis=1), GRID - 1)
+    row = np.arange(len(p))
+    return START + (at + np.clip((q - (total[row, at] - p[row, at])) / np.maximum(p[row, at], 1e-12), 0, 1)) * STEP
+
+
+class Ranges:
+    """How far the distance from the median to the LOW and HIGH quantile is stretched per country."""
+
+    def __init__(self, cal: pd.DataFrame, p: np.ndarray):
+        low, half, high = (quantile(p, q) for q in (LOW, 0.5, HIGH))
+        y = cal.y.to_numpy()
+        self.stretch = per_country(cal, np.where(y < half, (half - y) / (half - low), (y - half) / (high - half)))
+
+    def of(self, p: np.ndarray, country: pd.Series) -> tuple[np.ndarray, np.ndarray]:
+        low, half, high = (quantile(p, q) for q in (LOW, 0.5, HIGH))
+        by, mid = country.map(lambda c: self.stretch.get(c, self.stretch["*"])).to_numpy(), middle(p)
+        return np.minimum(half - by * (half - low), mid), np.maximum(half + by * (high - half), mid)
 
 
 @dataclass
@@ -137,11 +182,12 @@ def inputs(df: pd.DataFrame, emb: np.ndarray, levels: dict[str, list[str]], wage
 
 
 class Net:
-    """SEEDS nets trained on `x` and `y` (log pay). `watch` holds other ads, their predictions after every epoch are
-    in `watched`."""
+    """The nets trained on `x` and `y` (log pay) of ads in `country`, SEEDS around the country's pay, then SEEDS without."""
 
-    def __init__(self, x: Inputs, y: np.ndarray, sizes: list[int], epochs: int, watch: Inputs | None = None, seeds: int = SEEDS):
+    def __init__(self, x: Inputs, y: np.ndarray, country: pd.Series, levels: dict[str, list[str]]):
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.levels = levels
+        sizes = [len(v) for v in levels.values()]
         ads = [np.bincount(g.counts.indices, minlength=len(g.keys)) for g in x.groups]
         self.keys = np.concatenate([g.keys[a >= MIN_ADS] for g, a in zip(x.groups, ads)])
         # Row of every column of a group, -1 for an n-gram too few training ads hold.
@@ -155,29 +201,35 @@ class Net:
         for offset, size, codes in zip(self.offsets, sizes, x.codes.T):
             self.idf[offset : offset + size] = np.bincount(codes[codes >= 0], minlength=size) >= MIN_CODE_ADS
         self.wage_mean, self.wage_std = np.nanmean(x.wages, axis=0), np.nanstd(x.wages, axis=0)
-        self.mean, self.std = float(y.mean()), float(y.std())
+        pay = pd.Series(y, index=country.index).groupby(country).agg(["median", "size"])
+        level = (pay["median"] * pay["size"] + np.median(y) * COUNTRY_PRIOR) / (pay["size"] + COUNTRY_PRIOR)
+        self.first = {"*": first_bucket(np.median(y))} | {c: first_bucket(v) for c, v in level.items()}
         rows, dense = self.rows(x), self.dense(x)
-        target = torch.tensor((y - self.mean) / self.std, dtype=torch.float32, device=self.device)
-        seen = None if watch is None else (self.rows(watch), self.dense(watch))
-        self.watched = None if watch is None else np.zeros((epochs, len(watch.codes)))
         self.nets = []
-        for seed in range(seeds):
-            torch.manual_seed(seed)
-            order = np.random.RandomState(seed)
-            net = Layers(width, dense.shape[1]).to(self.device)
-            step = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-3)
-            for epoch in range(epochs):
-                net.train()
-                size, ix = 256 * 2 ** min(epoch, 4), order.permutation(len(y))
-                for i in range(0, len(ix), size):
-                    k = np.sort(ix[i : i + size])
-                    loss = torch.nn.functional.l1_loss(net(self.bag(rows, k), dense[k]), target[k])
-                    step.zero_grad()
-                    loss.backward()
-                    step.step()
-                if seen is not None:
-                    self.watched[epoch] += self.run(net, *seen) / seeds
-            self.nets.append(self.pack(net))
+        for relative in (True, False):
+            at = torch.tensor((y - START) / STEP - 0.5 - self.starts(country, relative), dtype=torch.float32, device=self.device)
+            for seed in range(SEEDS):
+                torch.manual_seed(seed)
+                order = np.random.RandomState(seed)
+                net = Layers(width, dense.shape[1]).to(self.device)
+                step = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-3)
+                buckets = torch.arange(BUCKETS, device=self.device)
+                for epoch in range(EPOCHS):
+                    size, ix = 256 * 2**epoch, order.permutation(len(y))
+                    for i in range(0, len(ix), size):
+                        k = np.sort(ix[i : i + size])
+                        target = (-(((at[k][:, None] - buckets) / SPREAD) ** 2) / 2).softmax(1)
+                        loss = torch.nn.functional.cross_entropy(net(self.bag(rows, k), dense[k]), target)
+                        step.zero_grad()
+                        loss.backward()
+                        step.step()
+                self.nets.append(self.pack(net))
+                del net, step
+                torch.cuda.empty_cache()
+
+    def starts(self, country: pd.Series, relative: bool) -> np.ndarray:
+        """The grid bucket each ad's buckets start at."""
+        return country.map(lambda c: self.first.get(c, self.first["*"]) if relative else self.first["*"]).to_numpy(dtype=np.int64)
 
     def rows(self, x: Inputs) -> csr_matrix:
         """The filled rows of every ad and their values."""
@@ -209,12 +261,6 @@ class Net:
         m = rows[ix]
         return tuple(torch.from_numpy(a).to(self.device) for a in (m.indices.astype(np.int64), m.indptr[:-1].astype(np.int64), m.data))
 
-    def run(self, net: Layers, rows: csr_matrix, dense: torch.Tensor) -> np.ndarray:
-        net.eval()
-        with torch.no_grad():
-            parts = [net(self.bag(rows, slice(i, i + 2048)), dense[i : i + 2048]).cpu().numpy() for i in range(0, rows.shape[0], 2048)]
-        return np.concatenate(parts).astype(float) * self.std + self.mean
-
     def pack(self, net: Layers) -> Layers:
         """The net with its rows rounded to the bytes the release ships, so every number measured is the shipped one."""
         weight = net.rows.weight.detach().cpu().numpy() * (self.idf > 0)[:, None]
@@ -223,37 +269,39 @@ class Net:
         net.rows.weight.data = torch.from_numpy(small * scale[:, None])
         return net.cpu()
 
-    def predict(self, x: Inputs) -> np.ndarray:
+    def predict(self, x: Inputs, country: pd.Series) -> np.ndarray:
+        """The probability of every grid bucket, the mean of all nets."""
         rows, dense = self.rows(x), self.dense(x)
-        out = np.zeros(rows.shape[0])
-        for net in self.nets:
-            out += self.run(net.to(self.device), rows, dense) / len(self.nets)
+        out = np.zeros((len(country), GRID), dtype=np.float32)
+        for n, net in enumerate(self.nets):
+            net.to(self.device).eval()
+            with torch.no_grad():
+                parts = [net(self.bag(rows, slice(i, i + 2048)), dense[i : i + 2048]).softmax(1).cpu().numpy() for i in range(0, len(out), 2048)]
             net.cpu()
+            at = self.starts(country, n < SEEDS)[:, None] + np.arange(BUCKETS)
+            np.put_along_axis(out, at, np.take_along_axis(out, at, axis=1) + np.concatenate(parts) / len(self.nets), axis=1)
         return out
 
-    def write(self, out: Path, categories: list[str], blend: float, widths: dict[str, float]) -> dict:
+    def write(self, out: Path, ranges: Ranges) -> dict:
         self.keys.astype("<u8").tofile(out / "net_keys.u64")
         np.stack([n.small for n in self.nets], axis=1).tofile(out / "net_rows.i8")
         flat = lambda t: t.detach().numpy().ravel()
         parts = [self.idf, np.stack([n.scale for n in self.nets], axis=1).ravel()]
         for n in self.nets:
             # Weights go input by input, so the API adds one row per input number.
-            parts += [flat(n.dense.weight.T), flat(n.dense.bias), flat(n.layer.weight.T), flat(n.layer.bias), flat(n.out.weight), flat(n.out.bias)]
+            parts += [flat(n.dense.weight.T), flat(n.dense.bias), flat(n.layer.weight.T), flat(n.layer.bias), flat(n.out.weight.T), flat(n.out.bias)]
         np.concatenate(parts).astype("<f4").tofile(out / "net.f32")
         spec = {
-            "ngrams": len(self.keys), "rows": len(self.idf), "seeds": len(self.nets), "hidden": HIDDEN, "layer": LAYER,
-            "text_chars": TEXT_CHARS, "window": WINDOW, "categories": categories, "offsets": self.offsets,
-            "wage_mean": self.wage_mean.tolist(), "wage_std": self.wage_std.tolist(), "mean": self.mean, "std": self.std,
-            # Weight of the net's log pay in the estimate, the trees have the rest, and the ranges around the blend.
-            "blend": blend, "calibration": widths,
+            "ngrams": len(self.keys), "rows": len(self.idf), "nets": len(self.nets), "relative": SEEDS, "hidden": HIDDEN, "layer": LAYER,
+            "text_chars": TEXT_CHARS, "window": WINDOW, "levels": list(self.levels.items()), "offsets": self.offsets,
+            "wage_mean": self.wage_mean.tolist(), "wage_std": self.wage_std.tolist(),
+            "step": STEP, "start": START, "grid": GRID, "buckets": BUCKETS, "window_buckets": WINDOW_BUCKETS, "first": self.first,
+            "low": LOW, "high": HIGH, "stretch": ranges.stretch,
         }
         (out / "net.json").write_text(json.dumps(spec))
-        return {k: spec[k] for k in ("ngrams", "seeds", "blend")}
+        return {k: spec[k] for k in ("ngrams", "nets")}
 
 
-def pick_epochs(x: Inputs, y: np.ndarray, sizes: list[int], cal: Inputs, cal_y: np.ndarray) -> int:
-    """The number of epochs with the lowest median error on the calibration companies."""
-    watched = Net(x, y, sizes, MAX_EPOCHS, cal).watched
-    errors = np.median(np.abs(np.exp(watched - cal_y) - 1), axis=1)
-    print("word net, calibration error by epoch", (errors * 100).round(2).tolist())
-    return int(errors.argmin()) + 1
+def first_bucket(middle: float) -> int:
+    """Where BUCKETS buckets around this log pay start on the grid."""
+    return int(np.clip(round((middle - START) / STEP - BUCKETS / 2), 0, GRID - BUCKETS))
