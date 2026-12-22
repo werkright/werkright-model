@@ -108,10 +108,14 @@ def main() -> None:
     held = net.predict(of(test), test.country)
     low, high = ranges.of(held, test.country)
     real = test.pay_yearly.to_numpy()
-    err = np.abs(np.exp(word_net.middle(held)) - real) / real
+    guess = np.exp(word_net.middle(held))
+    err = np.abs(guess - real) / real
+    # Share of the ads stating a range whose own range holds the estimate. The error counts from the middle of the range.
+    half = ((test.pay_max - test.pay_min) / (test.pay_max + test.pay_min)).to_numpy()
+    in_stated = float(np.mean(err[half > 0] <= half[half > 0]))
     inside = (test.y.to_numpy() >= low) & (test.y.to_numpy() <= high)
     width = np.exp(high - low)
-    print(f"held out companies n {len(test)}  median error {np.median(err) * 100:.2f}%  over 25% off {np.mean(err > 0.25) * 100:.1f}%  range covers {inside.mean() * 100:.1f}%, width x{np.median(width):.2f} ({np.quantile(width, 0.1):.2f} to {np.quantile(width, 0.9):.2f})", flush=True)
+    print(f"held out companies n {len(test)}  median error {np.median(err) * 100:.2f}%  over 25% off {np.mean(err > 0.25) * 100:.1f}%  inside a stated range {in_stated * 100:.1f}%  range covers {inside.mean() * 100:.1f}%, width x{np.median(width):.2f} ({np.quantile(width, 0.1):.2f} to {np.quantile(width, 0.9):.2f})", flush=True)
 
     release = pd.concat([fit, test[~wrong_label(test)]])
     net = train(release)
@@ -194,6 +198,7 @@ def main() -> None:
             "median_error": float(np.median(err)),
             "within_15": float(np.mean(err < 0.15)),
             "over_25": float(np.mean(err > 0.25)),
+            "in_stated_range": in_stated,
             "band_coverage": float(inside.mean()),
             "countries": {c: {"ads": len(i), "median_error": float(np.median(err[i]))} for c, i in test.groupby("country").indices.items() if len(i) >= GATE_MIN_ADS},
         },
