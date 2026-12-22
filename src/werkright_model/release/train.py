@@ -8,11 +8,14 @@ occupation codes and title vectors the model learns from are the ones production
   pca.json                     mean and components that reduce a title vector to DIMS numbers
   model.json                   the LightGBM booster as JSON (trees with numeric and categorical splits)
   levels.json                  the value list of every categorical feature, a value's index is its code
-  calibration.json             half width of the 80 percent range in log pay per country, `*` for the rest
+  calibration.json             half width of the 80 percent range in log pay per country, `*` for the rest, around the
+                               trees alone (the ranges around the blend with the word net are in net.json)
   vectors.json                 inputs with the expected log pay, the Rust implementation must reproduce them
   freelance.json               the day rate model for freelance projects: booster, levels, ranges, test cases
   meta.json                    version, features, wage anchors (data/anchors.json), data size, evaluation numbers
   knn_*                        the training titles the API looks up for the nearest titles' pay (heads.knn), meta `knn`
+  net.json, net_*, net.f32     the word net (heads.word_net) averaged with the trees, meta `net`. An API that does not
+                               know it, or a release without it, estimates with the trees alone
 """
 
 import argparse
@@ -27,7 +30,7 @@ from sklearn.decomposition import PCA
 
 from werkright_model.data import SEED, company_split
 from werkright_model.encoder import onnx_encode
-from werkright_model.heads import knn
+from werkright_model.heads import knn, word_net
 from werkright_model.heads.freelance import CATEGORIES as FREELANCE_CATEGORIES
 from werkright_model.heads.freelance import PARAMS as FREELANCE_PARAMS
 from werkright_model.heads.freelance import ROUNDS as FREELANCE_ROUNDS
@@ -49,6 +52,9 @@ ROUNDS = 900
 # A country's held out error is recorded from this many test ads on. release.py gates countries from 500 ads, the
 # API shows estimates outside the euro area only for countries recorded here with a small enough error.
 GATE_MIN_ADS = 30
+# Weight of the word net's log pay in the estimate. A weight fitted on the calibration companies was no better on
+# companies held out (docs/experiments/2026-12-21-word-net.md).
+BLEND = 0.5
 
 
 NUMERICS = ["experience_years", "similarity", "wage_region", "wage_country", "wage_occupation"]
@@ -98,10 +104,14 @@ def main() -> None:
         df["similarity"] = 0.0
         for lang, rows in df.groupby(df.country.map(label_language)).indices.items():
             block = np.flatnonzero(esco.lang.to_numpy() == lang)
-            sims = emb[rows].astype(np.float16) @ labels[block].T
-            pick = sims.argmax(1)
-            best[rows] = block[pick]
-            df.loc[df.index[rows], "similarity"] = sims[np.arange(len(rows)), pick].astype(float)
+            # Single precision like the API, numpy multiplies half precision matrices without BLAS and took two hours.
+            targets = labels[block].astype(np.float32).T
+            for i in range(0, len(rows), 2048):
+                part = rows[i : i + 2048]
+                sims = emb[part] @ targets
+                pick = sims.argmax(1)
+                best[part] = block[pick]
+                df.loc[df.index[part], "similarity"] = sims[np.arange(len(part)), pick].astype(float)
         isco = esco.isco.to_numpy()[best]
         df["isco1"], df["isco2"], df["isco3"] = [pd.Series(isco, index=df.index).str[:n] for n in (1, 2, 3)]
         return df, emb
@@ -120,8 +130,19 @@ def main() -> None:
     near = lambda part: knn.frame(ref.features(emb[part.index], part.country), part.index)
     fit_near = knn.frame(ref.out_of_fold(emb[fit.index], fit), fit.index)
     booster = lgb.train(PARAMS, lgb.Dataset(features(fit, reduce(fit), levels, anchors, near=fit_near), fit.y), ROUNDS)
-    widths = calibrate(cal, booster.predict(features(cal, reduce(cal), levels, anchors, near=near(cal))))
-    pred = booster.predict(features(test, reduce(test), levels, anchors, near=near(test)))
+    trees = lambda part: booster.predict(features(part, reduce(part), levels, anchors, near=near(part)))
+
+    read = word_net.inputs(df, emb, levels, anchor_features(df, anchors), word_net.grams(df.clean, df.description))
+    sizes = [len(v) for v in levels.values()]
+    of = lambda part: read[part.index.to_numpy()]
+    epochs = word_net.pick_epochs(of(fit), fit.y.to_numpy(), sizes, of(cal), cal.y.to_numpy())
+    net = word_net.Net(of(fit), fit.y.to_numpy(), sizes, epochs)
+    blended = lambda part: (1 - BLEND) * trees(part) + BLEND * net.predict(of(part))
+
+    widths = calibrate(cal, blended(cal))
+    tree_pred, net_pred, pred = trees(test), net.predict(of(test)), blended(test)
+    report("held out companies, trees", test, tree_pred)
+    report("held out companies, word net", test, net_pred)
     report("held out companies", test, pred, widths)
     real = test.pay_yearly.to_numpy()
     err = np.abs(np.exp(pred) - real) / real
@@ -133,12 +154,12 @@ def main() -> None:
     ref = knn.Reference(emb[release.index], release)
     release_near = knn.frame(ref.out_of_fold(emb[release.index], release), release.index)
     booster = lgb.train(PARAMS, lgb.Dataset(features(release, reduce(release), levels, anchors, near=release_near), release.y), ROUNDS)
-    widths = calibrate(cal, booster.predict(features(cal, reduce(cal), levels, anchors, near=near(cal))))
+    net = word_net.Net(of(release), release.y.to_numpy(), sizes, epochs)
 
     (args.out / "pca.json").write_text(json.dumps({"mean": pca.mean_.tolist(), "components": pca.components_.tolist()}))
     (args.out / "model.json").write_text(json.dumps(booster.dump_model()))
     (args.out / "levels.json").write_text(json.dumps(levels))
-    (args.out / "calibration.json").write_text(json.dumps(widths))
+    (args.out / "calibration.json").write_text(json.dumps(calibrate(cal, trees(cal))))
     sample = cal.sample(50, random_state=SEED)
     sample_near = near(sample)
     sample_x = features(sample, reduce(sample), levels, anchors, near=sample_near)
@@ -146,14 +167,16 @@ def main() -> None:
     cases = [
         {
             "title": t,
+            "description": text,
             "country": country,
             "embedding": emb[i].tolist(),
             "features": [number(v) for v in sample_x.loc[i].tolist()],
             "codes": [int(sample_x[c].cat.codes.loc[i]) for c in CATEGORIES],
             "knn": [number(v) for v in sample_near.loc[i].tolist()],
             "log_pay": float(p),
+            "net_log_pay": float(n),
         }
-        for i, t, country, p in zip(sample.index, sample.clean, sample.country, booster.predict(sample_x))
+        for i, t, text, country, p, n in zip(sample.index, sample.clean, sample.description.fillna(""), sample.country, booster.predict(sample_x), net.predict(of(sample)))
     ]
     (args.out / "vectors.json").write_text(json.dumps({"columns": list(sample_x.columns), "cases": cases}))
     # The day rate model for freelance projects, on the same title vectors and PCA, in freelance.json.
@@ -204,6 +227,7 @@ def main() -> None:
         "numerics": NUMERICS + knn.NAMES,
         "categories": CATEGORIES,
         "knn": ref.write(args.out),
+        "net": net.write(args.out, CATEGORIES, BLEND, calibrate(cal, blended(cal))) | {"epochs": epochs},
         "anchors": {"levels": anchors["levels"], "occupations": anchors["occupations"], "fx": anchors.get("fx", {})},
         "target": "log yearly gross pay, EUR (CHF and GBP at anchors fx), employees",
         "ads": len(df),
@@ -213,6 +237,7 @@ def main() -> None:
         "countries": df.country.value_counts().head(10).to_dict(),
         "held_out_companies": {
             "median_error": float(np.median(err)),
+            "parts": {name: float(np.median(np.abs(np.exp(p) - real) / real)) for name, p in (("trees", tree_pred), ("net", net_pred))},
             "within_15": float(np.mean(err < 0.15)),
             "band_coverage": float(inside.mean()),
             "countries": {c: {"ads": len(i), "median_error": float(np.median(err[i]))} for c, i in test.groupby("country").indices.items() if len(i) >= GATE_MIN_ADS},

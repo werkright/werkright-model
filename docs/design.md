@@ -38,11 +38,18 @@ up itself (experiments/2026-12-21-knn-title-pay.md). Training leaves out labels 
 wrong (an employee hourly rate of 40 EUR or more, a monthly figure of 15,000 or more, ranges more than three times
 apart).
 
+The description is read by the word net, a small neural net over the words of title and description next to the codes,
+the wage levels and the title vector. It sums a row of 128 numbers per n-gram, 131,823 n-grams with their hashes as
+keys, then one layer of 128. Text around every number and currency sign is cut out in training and in the API, so
+neither reads the pay from the ad. The estimate is the plain mean of the trees' and the net's log pay, and the ranges
+are calibrated on that mean. It takes the held out median error from 12.34 to 11.49 percent and from 10.3 to 8.7 on
+employers with other ads in training, for 56 MB in the release and well under a millisecond a job
+(experiments/2026-12-21-word-net.md). The day rate model does not use it.
+
 - Pretrained bases beat training from scratch by 3 to 3.5 points and converge after fine-tuning
   (experiments/2026-12-17-base-comparison.md).
 - On titles alone fine-tuning adds nothing. The description adds 1.5 points median error
-  (experiments/2026-12-17-finetune.md), so descriptions in the encoder are the next text step, once their cost on the
-  server's CPU is known.
+  (experiments/2026-12-17-finetune.md). The word net gets that gain without running an encoder over the text.
 
 ## Heads in the release
 
@@ -61,6 +68,6 @@ and the API's `model_quality`).
 
 ## Serving
 
-Training runs on the owner's GPU. The release (encoder graph, PCA, nearest titles, LightGBM trees, levels, calibration, heads) is
+Training runs on the owner's GPU. The release (encoder graph, PCA, nearest titles, LightGBM trees, word net, levels, calibration, heads) is
 versioned in a private Hugging Face repository, the API's estimate worker loads it by tag, checks it reproduces the
 release's own `vectors.json` and stores the version with every estimate.
