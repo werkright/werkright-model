@@ -1,5 +1,5 @@
-"""What the yearly pay model for employees learns from, its ads with stated pay, their labels and the official wage
-levels. The model itself is heads.word_net, release.train trains, measures and ships it.
+"""What the pay model learns from employee ads, the ones with stated pay, their labels and the official wage
+levels, and how ranges are calibrated. The model itself is heads.word_net, release.train trains, measures and ships it.
 
 Target is log yearly pay in EUR, stated CHF and GBP pay converted at the release's fixed ECB rate (anchors.json fx)."""
 
@@ -14,7 +14,9 @@ from werkright_model.heads.occupation import clean
 YEARLY_MIN, YEARLY_MAX = 8_000, 400_000
 EMPLOYEE = {"permanent", "fixed_term", "temp_agency", "internship", "working_student", "apprenticeship"}
 CATEGORIES = ["country", "nuts1", "nuts2", "isco1", "isco2", "isco3", "contract", "seniority", "working_time", "workplace", "source_kind"]
-DIMS = 64
+# Freelance projects are markets of their own, `DE/freelance`, over all countries `*/freelance`.
+PROJECT = "/freelance"
+ANY = {False: "*", True: "*" + PROJECT}
 COVERAGE = 0.8
 MIN_CALIBRATION = 200
 
@@ -66,16 +68,16 @@ def anchor_features(part: pd.DataFrame, anchors: dict) -> pd.DataFrame:
     )
 
 
-def per_country(cal: pd.DataFrame, miss: np.ndarray) -> dict[str, float]:
-    """The miss that COVERAGE of the ads stay under, split conformal, per country and `*` for all countries."""
+def market(df: pd.DataFrame) -> pd.Series:
+    return df.country + np.where(df.contract == "freelance", PROJECT, "")
+
+
+def per_market(cal: pd.DataFrame, miss: np.ndarray) -> dict[str, float]:
+    """The miss that COVERAGE of the ads stay under, split conformal, per market and over all countries (`ANY`)."""
     level = lambda r: float(np.quantile(r, min(1.0, COVERAGE * (1 + 1 / len(r)))))
-    at = {"*": level(miss)}
-    for country, idx in cal.groupby("country").indices.items():
+    project = (cal.contract == "freelance").to_numpy()
+    at = {ANY[False]: level(miss[~project]), ANY[True]: level(miss[project])}
+    for name, idx in market(cal).reset_index(drop=True).groupby(market(cal).to_numpy()).indices.items():
         if len(idx) >= MIN_CALIBRATION:
-            at[country] = level(miss[idx])
+            at[name] = level(miss[idx])
     return at
-
-
-def calibrate(cal: pd.DataFrame, pred: np.ndarray) -> dict[str, float]:
-    """Half width of the central interval in log pay."""
-    return per_country(cal, np.abs(cal.y.to_numpy() - pred))

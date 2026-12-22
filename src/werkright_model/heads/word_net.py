@@ -1,5 +1,5 @@
-"""The pay model for employees, a small neural net over the words of an ad's title and description. The API runs it in
-Rust.
+"""The pay model, a small neural net over the words of an ad's title and description, for employees and freelance
+projects alike. The API runs it in Rust. It learns log yearly pay, a project's day rate counts for FREELANCE_DAYS days.
 
 It does not predict one number but a probability for each of BUCKETS pay buckets, STEP apart in log pay. That beat one
 number by a full point of median error (docs/experiments/2026-12-22-pay-buckets.md) and gives every ad its own range.
@@ -35,7 +35,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from werkright_model.heads.fields import WORD, fnv
-from werkright_model.heads.paymodel import CATEGORIES, per_country
+from werkright_model.heads.paymodel import ANY, CATEGORIES, PROJECT, market, per_market
 
 HIDDEN, LAYER, SEEDS = 128, 128, 3
 TEXT_CHARS, WINDOW = 3000, 80
@@ -149,16 +149,17 @@ def quantile(p: np.ndarray, q: float) -> np.ndarray:
 
 
 class Ranges:
-    """How far the distance from the median to the LOW and HIGH quantile is stretched per country."""
+    """How far the distance from the median to the LOW and HIGH quantile is stretched per market, a country for
+    employees and `<country>/freelance` for projects."""
 
     def __init__(self, cal: pd.DataFrame, p: np.ndarray):
         low, half, high = (quantile(p, q) for q in (LOW, 0.5, HIGH))
         y = cal.y.to_numpy()
-        self.stretch = per_country(cal, np.where(y < half, (half - y) / (half - low), (y - half) / (high - half)))
+        self.stretch = per_market(cal, np.where(y < half, (half - y) / (half - low), (y - half) / (high - half)))
 
-    def of(self, p: np.ndarray, country: pd.Series) -> tuple[np.ndarray, np.ndarray]:
+    def of(self, p: np.ndarray, ads: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
         low, half, high = (quantile(p, q) for q in (LOW, 0.5, HIGH))
-        by, mid = country.map(lambda c: self.stretch.get(c, self.stretch["*"])).to_numpy(), middle(p)
+        by, mid = market(ads).map(lambda m: self.stretch.get(m, self.stretch[ANY[m.endswith(PROJECT)]])).to_numpy(), middle(p)
         return np.minimum(half - by * (half - low), mid), np.maximum(half + by * (high - half), mid)
 
 

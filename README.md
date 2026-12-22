@@ -19,12 +19,10 @@ uv sync    # once, then always --no-sync: a sync replaces the CUDA 12.6 torch bu
 DATABASE_URL=postgres://... uv run --no-sync python -m werkright_model.sources.export   # ads with stated pay, open and closed
 uv run --no-sync python -m werkright_model.sources.esco                                 # ESCO occupations in every language
 uv run --no-sync python -m werkright_model.sources.anchors                              # official wage levels per country and region
-uv run --no-sync python -m werkright_model.sources.asking                               # freelancers' asking day rates
 
 # heads, each evaluated on held out companies, the shipped ones write into artifacts/pay/
 uv run --no-sync python -m werkright_model.heads.occupation          # title to ESCO and ISCO for every job
-# heads/word_net.py (the yearly pay model) has no run of its own, release.train trains and measures it
-uv run --no-sync python -m werkright_model.heads.freelance           # the day rate model (release.train ships it)
+# heads/word_net.py is the pay model, heads/paymodel.py and heads/freelance.py the ads it learns from, release.train trains and measures it
 uv run --no-sync python -m werkright_model.heads.fields --labels <dir>   # contract, working time, level, workplace
 uv run --no-sync python -m werkright_model.heads.it --labels <tsv>       # IT or not, from the title vector
 uv run --no-sync python -m werkright_model.heads.pay_text --labels <dir> # pay read from the ad text

@@ -5,10 +5,8 @@ uv run --no-sync python -m werkright_model.release.train [--encoder-dir artifact
 Everything goes through the exported int8 encoder (artifacts/encoder/model.int8.onnx) the API runs, so the
 occupation codes and title vectors the model learns from are the ones production computes:
   labels.f16.npy, labels.json  ESCO labels (German and English) as unit vectors, with ESCO uri and ISCO code
-  pca.json                     mean and components that reduce a title vector to DIMS numbers
-  net.json, net_*, net.f32     the pay model for employees (heads.word_net), its category values and its ranges
+  net.json, net_*, net.f32     the pay model (heads.word_net), its category values and its ranges
   vectors.json                 inputs with the expected estimates, the Rust implementation must reproduce them
-  freelance.json               the day rate model for freelance projects: LightGBM booster, levels, ranges, test cases
   meta.json                    version, wage anchors (data/anchors.json), data size, evaluation numbers
 """
 
@@ -17,37 +15,35 @@ import json
 import time
 from pathlib import Path
 
-import lightgbm as lgb
 import numpy as np
 import pandas as pd
-from sklearn.decomposition import PCA
 
 from werkright_model.data import SEED, company_split
 from werkright_model.encoder import onnx_encode
-from werkright_model.heads import word_net
-from werkright_model.heads.freelance import CATEGORIES as FREELANCE_CATEGORIES
-from werkright_model.heads.freelance import PARAMS as FREELANCE_PARAMS
-from werkright_model.heads.freelance import ROUNDS as FREELANCE_ROUNDS
-from werkright_model.heads.freelance import load as load_freelance
+from werkright_model.heads import freelance, word_net
 from werkright_model.heads.occupation import label_language
-from werkright_model.heads.paymodel import DIMS, anchor_features, calibrate, load, wrong_label
+from werkright_model.heads.paymodel import CATEGORIES, anchor_features, load, wrong_label
 
 LABEL_LANGUAGES = ["de", "en"]
 # A country's held out error is recorded from this many test ads on. release.py gates countries from 500 ads, the
 # API shows estimates outside the euro area only for countries recorded here with a small enough error.
 GATE_MIN_ADS = 30
-NUMERICS = ["experience_years", "similarity", "wage_region", "wage_country", "wage_occupation"]
 
 
-def features(part: pd.DataFrame, reduced: np.ndarray, levels: dict[str, list[str]], anchors: dict) -> pd.DataFrame:
-    """The day rate model's features in the exact column order the API builds, title numbers, NUMERICS, codes."""
-    x = pd.DataFrame(reduced, index=part.index, columns=[f"e{i}" for i in range(DIMS)])
-    x["experience_years"] = part.experience_years.astype(float)
-    x["similarity"] = part.similarity.astype(float)
-    x = x.join(anchor_features(part, anchors))
-    for c in levels:
-        x[c] = pd.Categorical(part[c], categories=levels[c])
-    return x
+def held_out(ads: pd.DataFrame, pay: np.ndarray, low: np.ndarray, high: np.ndarray) -> dict:
+    """The numbers of a release on ads of companies it did not learn from, per country from GATE_MIN_ADS ads on."""
+    y = ads.y.to_numpy()
+    err = np.abs(np.exp(pay - y) - 1)
+    # Share of the ads stating a range whose own range holds the estimate. The error counts from the middle of the range.
+    half = ((ads.pay_max - ads.pay_min) / (ads.pay_max + ads.pay_min)).to_numpy()
+    return {
+        "median_error": float(np.median(err)),
+        "within_15": float(np.mean(err < 0.15)),
+        "over_25": float(np.mean(err > 0.25)),
+        "in_stated_range": float(np.mean(err[half > 0] <= half[half > 0])),
+        "band_coverage": float(np.mean((y >= low) & (y <= high))),
+        "countries": {c: {"ads": len(i), "median_error": float(np.median(err[i]))} for c, i in ads.groupby("country").indices.items() if len(i) >= GATE_MIN_ADS},
+    }
 
 
 def main() -> None:
@@ -92,37 +88,36 @@ def main() -> None:
         df["isco1"], df["isco2"], df["isco3"] = [pd.Series(isco, index=df.index).str[:n] for n in (1, 2, 3)]
         return df, emb
 
-    df, emb = code(load(args.data))
+    df, emb = code(pd.concat([load(args.data), freelance.load(args.data)], ignore_index=True))
+    project = df.contract == "freelance"
 
     # Evaluation on held out companies, then the release model on everything but the calibration slice. Wrong labels
     # stay out of training, test and calibration keep every ad.
     fit, cal, test = company_split(df)
-    print(f"{wrong_label(fit).sum() + wrong_label(test).sum()} training ads with a wrong label left out")
+    print(f"{len(df)} ads, {project.sum()} of them projects, {wrong_label(fit).sum() + wrong_label(test).sum()} training ads with a wrong label left out")
     fit = fit[~wrong_label(fit)]
-    levels = {c: sorted(df[c].unique()) for c in word_net.CATEGORIES}
+    levels = {c: sorted(df[c].unique()) for c in CATEGORIES}
     read = word_net.inputs(df, emb, levels, anchor_features(df, anchors), word_net.grams(df.clean, df.description))
     of = lambda part: read[part.index.to_numpy()]
-    train = lambda part: word_net.Net(of(part), part.y.to_numpy(), part.country, levels)
+
+    def train(part: pd.DataFrame) -> word_net.Net:
+        ads = part.loc[np.concatenate([part.index[~project[part.index]], np.tile(part.index[project[part.index]], freelance.COPIES)])]
+        return word_net.Net(of(ads), ads.y.to_numpy(), ads.country.reset_index(drop=True), levels)
+
     net = train(fit)
     ranges = word_net.Ranges(cal, net.predict(of(cal), cal.country))
-    held = net.predict(of(test), test.country)
-    low, high = ranges.of(held, test.country)
-    real = test.pay_yearly.to_numpy()
-    guess = np.exp(word_net.middle(held))
-    err = np.abs(guess - real) / real
-    # Share of the ads stating a range whose own range holds the estimate. The error counts from the middle of the range.
-    half = ((test.pay_max - test.pay_min) / (test.pay_max + test.pay_min)).to_numpy()
-    in_stated = float(np.mean(err[half > 0] <= half[half > 0]))
-    inside = (test.y.to_numpy() >= low) & (test.y.to_numpy() <= high)
-    width = np.exp(high - low)
-    print(f"held out companies n {len(test)}  median error {np.median(err) * 100:.2f}%  over 25% off {np.mean(err > 0.25) * 100:.1f}%  inside a stated range {in_stated * 100:.1f}%  range covers {inside.mean() * 100:.1f}%, width x{np.median(width):.2f} ({np.quantile(width, 0.1):.2f} to {np.quantile(width, 0.9):.2f})", flush=True)
+    measured = {}
+    for name, ads in (("employees", test[~project[test.index]]), ("projects", test[project[test.index]])):
+        odds = net.predict(of(ads), ads.country)
+        measured[name] = held_out(ads, word_net.middle(odds), *ranges.of(odds, ads))
+        print(f"held out companies, {name} n {len(ads)}", {k: round(v * 100, 2) for k, v in measured[name].items() if k != "countries"}, {c: round(v["median_error"] * 100, 1) for c, v in measured[name]["countries"].items()}, flush=True)
 
     release = pd.concat([fit, test[~wrong_label(test)]])
     net = train(release)
     ranges = word_net.Ranges(cal, net.predict(of(cal), cal.country))
-    sample = cal.sample(50, random_state=SEED)
+    sample = pd.concat([part.sample(25, random_state=SEED) for part in (cal[~project[cal.index]], cal[project[cal.index]])])
     odds = net.predict(of(sample), sample.country)
-    sample_low, sample_high = ranges.of(odds, sample.country)
+    sample_low, sample_high = ranges.of(odds, sample)
     wages = anchor_features(sample, anchors)
     number = lambda v: None if pd.isna(v) else float(v)
     cases = [
@@ -130,6 +125,7 @@ def main() -> None:
             "title": t,
             "description": sample.description.fillna("").loc[i],
             "country": sample.country.loc[i],
+            "project": bool(project[i]),
             "embedding": emb[i].tolist(),
             "wages": [number(v) for v in wages.loc[i, word_net.DENSE]],
             "experience_years": number(sample.experience_years.loc[i]),
@@ -139,69 +135,21 @@ def main() -> None:
         for i, t, *pay in zip(sample.index, sample.clean, sample_low, word_net.middle(odds), sample_high)
     ]
     (args.out / "vectors.json").write_text(json.dumps({"cases": cases}))
-    pca = PCA(DIMS, random_state=SEED).fit(emb[release.index])
-    (args.out / "pca.json").write_text(json.dumps({"mean": pca.mean_.tolist(), "components": pca.components_.tolist()}))
-    # The day rate model for freelance projects, on the same title vectors and PCA, in freelance.json.
-    fdf, femb = code(load_freelance(args.data))
-    fcats = FREELANCE_CATEGORIES
-    flevels = {c: sorted(fdf[c].unique()) for c in fcats}
-    freduce = lambda part: pca.transform(femb[part.index])
-    ffit, fcal, ftest = company_split(fdf)
-    frame = lambda part: features(part, freduce(part), flevels, anchors)
-    fbooster = lgb.train(FREELANCE_PARAMS, lgb.Dataset(frame(ffit), ffit.y), FREELANCE_ROUNDS)
-    fwidths = calibrate(fcal, fbooster.predict(frame(fcal)))
-    fpred = fbooster.predict(frame(ftest))
-    ferr = np.abs(np.exp(fpred) - ftest.day_rate.to_numpy()) / ftest.day_rate.to_numpy()
-    finside = np.abs(ftest.y.to_numpy() - fpred) <= ftest.country.map(lambda c: fwidths.get(c, fwidths["*"])).to_numpy()
-    print(f"freelance held out companies n {len(ftest)}  median error {np.median(ferr) * 100:.1f}%  band covers {finside.mean() * 100:.1f}%")
-    frelease = pd.concat([ffit, ftest])
-    fbooster = lgb.train(FREELANCE_PARAMS, lgb.Dataset(frame(frelease), frelease.y), FREELANCE_ROUNDS)
-    fwidths = calibrate(fcal, fbooster.predict(frame(fcal)))
-    fsample = fcal.sample(min(50, len(fcal)), random_state=SEED)
-    fsample_x = frame(fsample)
-    fcases = [
-        {"features": [None if pd.isna(v) else float(v) for v in fsample_x.loc[i].drop(fcats).tolist()], "codes": [int(fsample_x[c].cat.codes.loc[i]) for c in fcats], "log_pay": float(p)}
-        for i, p in zip(fsample.index, fbooster.predict(fsample_x))
-    ]
-    freelance = {
-        "target": "log day rate, EUR (GBP and CHF at anchors fx), freelance projects stated per hour or day",
-        "numerics": NUMERICS,
-        "categories": fcats,
-        "levels": flevels,
-        "calibration": fwidths,
-        "model": fbooster.dump_model(),
-        "cases": fcases,
-        "projects": len(fdf),
-        "held_out_companies": {
-            "median_error": float(np.median(ferr)),
-            "band_coverage": float(finside.mean()),
-            "countries": {c: {"ads": len(i), "median_error": float(np.median(ferr[i]))} for c, i in ftest.groupby("country").indices.items() if len(i) >= GATE_MIN_ADS},
-        },
-    }
-    (args.out / "freelance.json").write_text(json.dumps(freelance))
 
     meta = {
         "version": time.strftime("%Y%m%d%H%M"),
         "encoder": json.loads((args.encoder_dir / "encoder.json").read_text()),
         "label_languages": LABEL_LANGUAGES,
-        "dims": DIMS,
         "split": "company hash",
         "net": net.write(args.out, ranges),
         "anchors": {"levels": anchors["levels"], "occupations": anchors["occupations"], "fx": anchors.get("fx", {})},
-        "target": "log yearly gross pay, EUR (CHF and GBP at anchors fx), employees",
+        "target": f"log yearly gross pay, EUR (CHF and GBP at anchors fx), a freelance day rate counts for {freelance.FREELANCE_DAYS:.0f} days",
         "ads": len(df),
         # The API's daily quality check counts jobs first seen after this as unseen by the release.
-        "freelance": {k: freelance[k] for k in ("target", "categories", "projects", "held_out_companies")},
         "data_until": pd.to_datetime(df.first_seen, utc=True, format="mixed").max().isoformat(),
         "countries": df.country.value_counts().head(10).to_dict(),
-        "held_out_companies": {
-            "median_error": float(np.median(err)),
-            "within_15": float(np.mean(err < 0.15)),
-            "over_25": float(np.mean(err > 0.25)),
-            "in_stated_range": in_stated,
-            "band_coverage": float(inside.mean()),
-            "countries": {c: {"ads": len(i), "median_error": float(np.median(err[i]))} for c, i in test.groupby("country").indices.items() if len(i) >= GATE_MIN_ADS},
-        },
+        "held_out_companies": measured["employees"],
+        "freelance": {"projects": int(project.sum()), "held_out_companies": measured["projects"]},
     }
     (args.out / "meta.json").write_text(json.dumps(meta, indent=2))
     print("written", args.out, meta["version"])

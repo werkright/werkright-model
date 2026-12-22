@@ -11,8 +11,8 @@ in Germany, under 2 percent in Switzerland), so the model has to give sensible r
 ## One model, geography inside it
 
 One model for all markets, not one per country. Countries with little stated pay cannot carry a model of their own, in
-a shared one they learn from the others, and a new country is a data change rather than a new project. The split is by
-quantity instead of place, yearly salary for employees and the day rate for freelance projects are separate models.
+a shared one they learn from the others, and a new country is a data change rather than a new project. It splits by
+no quantity either, a freelance day rate is learned as a year next to the salaries.
 
 Country, NUTS 1 and 2, ISCO 1 to 3, contract, seniority, working time, workplace and the kind of source are categorical
 features. Random effects per group (GPBoost) were tried and dropped, the trees fell apart on unseen companies and the
@@ -40,7 +40,9 @@ clear. This replaced LightGBM on a PCA of the title vector, the pay of the neare
 median error 10.9 to 10.0 percent on employers never seen and 8.2 to 6.5 on known ones
 (experiments/2026-12-22-pay-buckets.md, before it 2026-12-21-word-net.md and 2026-12-21-knn-title-pay.md).
 
-The day rate model for freelance projects stays LightGBM, on 64 principal components of the title vector.
+Freelance projects go through the same net, a day rate as the year of 200 days the job rules make of it, with ranges
+stretched on their own. That replaced a LightGBM model for day rates, 15.1 to 13.7 percent, 19.8 to 14.9 in Germany
+(experiments/2026-12-22-one-net.md).
 
 Training leaves out pay a source states wrong (a monthly figure of 15,000 or more, ranges more than three times apart)
 and ads that name only an upper end.
@@ -67,6 +69,6 @@ and the API's `model_quality`).
 
 ## Serving
 
-Training runs on the owner's GPU. The release (encoder graph, nets, day rate model, heads) is
+Training runs on the owner's GPU. The release (encoder graph, nets, heads) is
 versioned in a private Hugging Face repository, the API's estimate worker loads it by tag, checks it reproduces the
 release's own `vectors.json` and stores the version with every estimate.
