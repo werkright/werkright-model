@@ -14,7 +14,7 @@ of Earnings Survey 2022 (earn_ses22_28, enterprises with 10 or more employees, b
 model knows that a manager in France earns less than one in Germany while a nurse does too, by a different factor.
 
 `fx` holds the ECB euro reference rates (EUR for one unit) of the currencies the model takes outside the euro area,
-fixed per release: training turns stated CHF, GBP and USD pay into euros with them, the API turns the estimate back.
+fixed per release: training turns stated CHF and GBP pay into euros with them, the API turns the estimate back.
 
 The UK left Eurostat's tables with Brexit, so its levels come from the ONS Annual Survey of Hours and Earnings
 (ASHE, Open Government Licence v3.0) in GBP, turned into euros at the same `fx` rate. Region levels are the mean
@@ -192,7 +192,7 @@ def uk_occupations(gbp: float) -> dict[str, float]:
     return {group: round(mean * gbp) for group, mean in sorted(out.items())}
 
 
-FX_CURRENCIES = ["CHF", "GBP", "USD"]
+FX_CURRENCIES = ["CHF", "GBP"]
 
 
 def fx() -> dict[str, float]:

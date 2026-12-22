@@ -27,8 +27,6 @@ def load(data: Path) -> pd.DataFrame:
     # Pay outside the euro area counts in euros at the release's fixed reference rate, the API converts back.
     rates = {"EUR": 1.0, **json.loads((data / "anchors.json").read_text()).get("fx", {})}
     df["fx"] = df.pay_currency.map(rates)
-    # Dollars only for jobs in the US and nothing else there, elsewhere they are remote jobs at American pay.
-    df = df[(df.pay_currency == "USD") == (df.country == "US")]
     df["pay_yearly"] = df.pay_yearly * df.fx
     df = df[df.pay_currency.isin(rates) & df.pay_yearly.between(YEARLY_MIN, YEARLY_MAX) & ~freelance]
     df = df[df.contract.isin(EMPLOYEE) | df.contract.isna()].copy()
