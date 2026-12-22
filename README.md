@@ -24,6 +24,8 @@ uv run --no-sync python -m werkright_model.sources.asking                       
 # heads, each evaluated on held out companies, the shipped ones write into artifacts/pay/
 uv run --no-sync python -m werkright_model.heads.occupation          # title to ESCO and ISCO for every job
 uv run --no-sync python -m werkright_model.heads.paymodel            # the pay model, three evaluations per country
+# heads/knn.py (pay of the nearest training titles) and heads/word_net.py (a small net over the ad's words) have no run
+# of their own, release.train builds and measures them with the pay model
 uv run --no-sync python -m werkright_model.heads.freelance           # the day rate model (release.train ships it)
 uv run --no-sync python -m werkright_model.heads.fields --labels <dir>   # contract, working time, level, workplace
 uv run --no-sync python -m werkright_model.heads.it --labels <tsv>       # IT or not, from the title vector
